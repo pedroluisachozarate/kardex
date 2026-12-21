@@ -83,6 +83,8 @@ async function start(side) {
         assert.equal(await page.locator('textarea').first().inputValue(),'Sin perder la pantalla');
         await page.locator('.compact-activity select').first().selectOption('realizado');
         await page.locator('.activity-details-toggle').first().click();
+        const fileInput=page.locator('input[aria-label="Elegir fotos de archivos"]').first();
+        assert.equal(await fileInput.evaluate(el=>getComputedStyle(el).opacity),'0');
         const evidence=run('device',['-r','ob_start();imagejpeg(imagecreatetruecolor(24,24));echo base64_encode(ob_get_clean());']);
         await page.locator('input[aria-label="Elegir fotos de archivos"]').first()
             .setInputFiles({name:'evidencia.jpg',mimeType:'image/jpeg',buffer:Buffer.from(evidence,'base64')});
@@ -97,6 +99,12 @@ async function start(side) {
         central=await start('server');
         await page.evaluate(()=>window.dispatchEvent(new Event('online')));
         await page.locator('#device-status').waitFor({state:'hidden'});
+        await page.locator('.detail-sheet').getByText('En revisión').waitFor();
+        await page.goto(device+'/proyectos/1');
+        await page.locator('.equipment-record-link').first().click();
+        await page.locator('.detail-sheet').getByText('En revisión').waitFor();
+        assert.equal(await page.locator('#device-status').innerText(),'');
+        await page.goto(device+'/intervenciones/1');
         await page.locator('.detail-sheet').getByText('En revisión').waitFor();
         const result=run('server',['-r',laravel+String.raw`echo json_encode(App\Models\Intervention::get(['number','status','observations','conclusions']));`]);
         assert.deepEqual(JSON.parse(result),[{number:1,status:'revision',observations:'Sin perder la pantalla',conclusions:'Funcionando'}]);

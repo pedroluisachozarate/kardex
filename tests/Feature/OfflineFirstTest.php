@@ -335,6 +335,36 @@ class OfflineFirstTest extends TestCase
         $this->assertDatabaseCount('mobile_drafts', 0);
     }
 
+    public function test_failed_photo_does_not_block_opening_other_evidence_or_retrying_after_reconnection(): void
+    {
+        Storage::fake('local');
+        [$tech, $project, $record, $headers] = $this->fixture();
+        foreach ([1, 2] as $id) {
+            Photo::withoutEvents(fn () => $record->activities->first()->photos()->create(['path' => "private/test-$id.jpg", 'uploaded_by' => $tech->id]));
+        }
+        $snapshot = $this->postJson('/api/mobile/replica', ['pending' => []], $headers)->assertOk()->json();
+        auth()->forgetUser();
+        config(['mobile.enabled' => true, 'mobile.server_url' => 'https://kardex.example']);
+        $image = UploadedFile::fake()->image('test.jpg');
+        $bytes = file_get_contents($image->getRealPath());
+        Http::fake([
+            '*/replica' => Http::response($snapshot),
+            '*/reserve' => Http::response(['reserved_by' => $tech->id, 'version' => 1]),
+            '*/photos/1' => Http::sequence()->push('bad data')->push('', 503)->push($bytes),
+            '*/photos/2' => Http::response($bytes),
+        ]);
+        $this->withSession(['mobile.owner' => $tech->id, 'mobile.user' => $tech->only('id', 'name', 'role'),
+            'mobile.token' => Crypt::encryptString('token')])->get('/mobile')->assertRedirect('/');
+        $this->get('/intervenciones/1')->assertOk()->assertSee('Editar Kardex');
+        $prefix = 'replica/'.$tech->id.'/';
+        Storage::disk('local')->assertMissing($prefix.'1.img')->assertExists($prefix.'2.img.thumb.jpg');
+        $this->postJson('/device/sync')->assertOk()->assertJsonPath('online', true)->assertJsonPath('photos_pending', true);
+        $this->get('/proyectos/'.$project->id)->assertOk();
+        $this->postJson('/device/sync')->assertOk()->assertJsonPath('photos_pending', false);
+        Storage::disk('local')->assertExists($prefix.'1.img.thumb.jpg');
+        $this->get('/intervenciones/1')->assertOk()->assertDontSee('Foto disponible con conexión');
+    }
+
     public function test_only_opened_records_download_images_and_the_local_pdf_uses_them(): void
     {
         Storage::fake('local');

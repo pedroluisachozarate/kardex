@@ -48,7 +48,9 @@ Una vez publicada esta revisión en la rama de despliegue, para la instalación 
 ```bash
 cd ~/domains/sistemakardex.com/kardex &&
 git pull --ff-only origin main &&
-composer dump-autoload --optimize --no-dev &&
+composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-scripts &&
+rm -f bootstrap/cache/packages.php bootstrap/cache/services.php &&
+php artisan package:discover &&
 php artisan migrate --force &&
 cp public/css/kardex-editor.css public/css/native-shell.css ../public_html/css/ &&
 cp public/js/kardex.js public/js/workspace-experience.js public/js/device-sync.js ../public_html/js/ &&

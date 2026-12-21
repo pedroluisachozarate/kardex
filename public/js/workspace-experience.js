@@ -15,7 +15,15 @@
         const root = element?.closest('[wire\\:id]');
         return root && window.Livewire?.find(root.getAttribute('wire:id'));
     };
+    const notices = [];
+    let currentNotice = null;
     const notice = (message, options = {}) => {
+        if (currentNotice === message || notices.some(item => item.message === message)) return;
+        if (currentNotice) {
+            if (!options.transient) notices.push({message, options});
+            return;
+        }
+        currentNotice = message;
         let el = document.getElementById('workspace-notice');
         if (!el) { el = document.createElement('div'); el.id = 'workspace-notice'; el.setAttribute('role', 'status'); document.body.append(el); }
         el.textContent = message; el.hidden = false;
@@ -25,7 +33,12 @@
                 if(url.origin===location.origin) {const link=document.createElement('a');link.href=url.href;link.textContent=options.link.text;el.append(' ',link);el.classList.add('has-action');}
             } catch { /* Ignore invalid action links. */ }
         }
-        clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, options.duration ?? (message === 'Datos actualizados.' ? 1000 : 4500));
+        clearTimeout(toastTimer); toastTimer = setTimeout(() => {
+            el.hidden = true;
+            currentNotice = null;
+            const next = notices.shift();
+            if (next) notice(next.message, next.options);
+        }, options.duration ?? (message === 'Datos actualizados.' ? 1000 : 4500));
     };
     api.notice=notice;
     window.addEventListener('kardex-notice', e => notice(e.detail?.message || 'Listo.',e.detail || {}));

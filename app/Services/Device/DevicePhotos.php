@@ -88,34 +88,68 @@ class DevicePhotos
         }
         // This marker exists only while a user-initiated download is incomplete.
         // A completed or deliberately cleaned record is never refetched by polling.
-        $record->update(['opened_online_at' => now()]);
-        self::download($record);
+        self::attempt($record);
     }
 
-    public static function resume(): void
+    public static function resume(): bool
     {
+        $complete = true;
         foreach (Intervention::whereNotNull('opened_online_at')->oldest('opened_online_at')->limit(5)->get() as $record) {
-            self::download($record);
+            if (! self::attempt($record)) {
+                $complete = false;
+            }
+        }
+
+        return $complete;
+    }
+
+    private static function attempt(Intervention $record): bool
+    {
+        try {
+            $record->update(['opened_online_at' => now()]);
+            $complete = self::download($record);
+            if ($complete) {
+                $record->update(['opened_online_at' => null]);
+            }
+            return $complete;
+        } catch (\Throwable $e) {
+            logger()->warning('device_photo_cache', ['record' => $record->id, 'exception' => get_class($e)]);
+            return false;
         }
     }
 
-    private static function download(Intervention $record): void
+    private static function download(Intervention $record): bool
     {
         $disk = Storage::disk('local');
+        $complete = true;
         foreach ($record->activities()->with('photos')->get() as $activity) {
             foreach ($activity->photos as $photo) {
                 if (! $photo->remote_id) {
                     continue;
                 }
-                if (! $disk->exists($photo->path)) {
-                    $bytes = DeviceProfile::server()->timeout(12)->get('photos/'.$photo->remote_id)->throw()->body();
-                    if (! @getimagesizefromstring($bytes) || ! $disk->put($photo->path, $bytes)) {
-                        throw new \RuntimeException('No se pudo guardar la foto para el PDF.');
+                try {
+                    if (! $disk->exists($photo->path)) {
+                        $response = DeviceProfile::server()->timeout(12)->get('photos/'.$photo->remote_id);
+                        if ($response->status() === 404) {
+                            // Retry unavailable evidence on the next explicit open.
+                            continue;
+                        }
+                        $bytes = $response->throw()->body();
+                        if (! @getimagesizefromstring($bytes) || ! $disk->put($photo->path, $bytes)) {
+                            throw new \RuntimeException('Foto incompleta.');
+                        }
+                    }
+                    app(PhotoThumbnail::class)->path($photo);
+                } catch (\Throwable $e) {
+                    $complete = false;
+                    logger()->warning('device_photo_pending', ['photo' => $photo->remote_id, 'exception' => get_class($e),
+                        'status' => $e instanceof \Illuminate\Http\Client\RequestException ? $e->response->status() : null]);
+                    if ($e instanceof \Illuminate\Http\Client\ConnectionException) {
+                        return false;
                     }
                 }
-                app(PhotoThumbnail::class)->path($photo);
             }
         }
-        $record->update(['opened_online_at' => null]);
+        return $complete;
     }
 }

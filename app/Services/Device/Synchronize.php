@@ -105,7 +105,7 @@ class Synchronize
                 $result['changed'] = true;
             }
             try {
-                DevicePhotos::resume();
+                $result['photos_pending'] = ! DevicePhotos::resume();
             } catch (\Throwable $e) {
                 $result['photos_pending'] = true;
                 logger()->warning('device_photos_pending', ['exception' => get_class($e)]);

@@ -486,3 +486,18 @@ media(max-width:760px){.activity-thumbnails{grid-template-columns:repeat(3,minma
 .maintenance-lines[open]>summary,.maintenance-lines .sheet-inputs{margin-bottom:8px}
 .requires-connection main :is(button,.button,a,input,textarea,select),.requires-connection .sidebar nav{filter:grayscale(1);opacity:.55}
 .requires-connection::before{content:"Requiere conexión";display:block;position:fixed;inset:0 0 auto;background:#475569;color:white;text-align:center;padding:8px;z-index:99999}
+
+/* Keep the native file picker clickable but never paint its platform controls. */
+.project-workspace .compact-registration .technician-entry-row .photo-upload-actions .photo-add-button {
+    position:relative;overflow:hidden;isolation:isolate;cursor:pointer;
+    display:inline-flex!important;align-items:center;justify-content:center;gap:5px;
+    height:38px;min-height:38px;border-radius:8px;color:#006b52;border:1px solid #a7dccc;background:#effbf6
+}
+.project-workspace .compact-registration .technician-entry-row .photo-upload-actions .photo-add-button input[type="file"] {
+    position:absolute!important;inset:0!important;width:100%!important;height:100%!important;
+    min-width:0!important;min-height:0!important;opacity:0!important;padding:0!important;margin:0!important;
+    border:0!important;cursor:pointer;z-index:1
+}
+.photo-upload-actions .photo-add-button:focus-within{outline:2px solid #059669;outline-offset:2px}
+.photo-upload-actions .photo-add-button:has(input:disabled){background:#f1f5f9;color:#64748b;border-color:#dbe4ee}
+.project-workspace .activity-thumbnails .pending-photo figcaption{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

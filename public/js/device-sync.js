@@ -60,12 +60,16 @@
         window.kardexExperience?.forget?.();
         location.replace(result.purged ? '/mobile' : '/proyectos');
     }
+    let lastIssue = '', rerun = false;
+    const flash = text => window.kardexExperience?.notice(text, {duration:1800, transient:true});
     async function cycle() {
         clearTimeout(timer);
         let delay = 30000;
+        const progress = (pending || !bar.hidden) && navigator.onLine
+            ? setTimeout(() => flash('Sincronizando…'), 900) : null;
         try {
-            if ((!online && !bar.hidden && navigator.onLine) || (pending && navigator.onLine)) message('Sincronizando…');
             const r = await api('sync');
+            clearTimeout(progress);
             if (r.login) { location.replace('/mobile'); return false; }
             if (r.purged || r.removed?.length) { clearRemoved(r); return false; }
             if (r.busy) { delay = 2000; return false; }
@@ -74,8 +78,11 @@
             pending = r.pending;
             if (!online) offline(r.warning);
             else {
-                message(pending ? (r.retry ? 'Se reintentará la sincronización · ' : 'Sincronizando… · ') + pending + ' pendientes' :
-                    (r.photos_pending ? 'Hay fotos por descargar. Se reintentará automáticamente.' : ''));
+                message('');
+                const issue = pending && r.retry ? 'Cambios pendientes. Se reintentará automáticamente.' :
+                    (r.photos_pending ? 'Fotos pendientes de descarga.' : '');
+                if (issue && lastIssue !== issue) flash(issue);
+                lastIssue = issue;
                 permissions();
                 if (r.changed && !document.querySelector('[data-recovery-form],.detail-review textarea:focus,.detail-reopen textarea:focus')) {
                     const root = document.querySelector('.project-workspace');
@@ -89,11 +96,14 @@
         } catch {
             online = false;
             permissions();
-            message('No se pudo comprobar la sincronización. Se reintentará automáticamente.');
+            if (lastIssue !== 'sync') flash('Se reintentará la sincronización.');
+            lastIssue = 'sync';
             delay = 10000;
             return false;
         } finally {
-            timer = setTimeout(sync, delay);
+            clearTimeout(progress);
+            timer = setTimeout(sync, rerun ? 200 : delay);
+            rerun = false;
         }
     }
     function sync() {
@@ -102,11 +112,11 @@
         return running;
     }
     window.kardexSync = sync;
-    addEventListener('online', () => { message('Sincronizando…'); sync(); });
+    addEventListener('online', () => { retry = 3000; if (running) rerun = true; else sync(); });
     addEventListener('offline', () => { offline(false); sync(); });
     addEventListener('pageshow', sync);
     document.addEventListener('visibilitychange', sync);
-    addEventListener('kardex-saved', () => { pending++; setTimeout(sync, 150); });
+    addEventListener('kardex-saved', () => { pending++; if (running) rerun = true; else setTimeout(sync, 150); });
     document.addEventListener('click', e => {
         const pdf = e.target.closest('a[href$="/imprimir"]');
         if (pdf && body.dataset.device === 'android' && window.KardexPDF) {
