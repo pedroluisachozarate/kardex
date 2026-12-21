@@ -24,6 +24,7 @@ Route::prefix('api/mobile')->group(function () {
         Route::get('photos/{photo}', [ReplicaController::class, 'photo']);
         Route::post('records/{intervention}/delete', [ReplicaController::class, 'delete']);
         Route::get('records/{intervention}/conflicts/{uuid}', [DeviceController::class, 'conflictPhoto']);
+        Route::post('records/{intervention}/finish', [ReplicaController::class, 'finish']);
         Route::post('records/{intervention}/reserve', [ReplicaController::class, 'reserve']);
         Route::post('records/{intervention}/unlock', [ReplicaController::class, 'unlock']);
         Route::post('records/{intervention}/technical', [DeviceChangesController::class, 'updateTechnical']);

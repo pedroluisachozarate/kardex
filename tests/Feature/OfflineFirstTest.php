@@ -71,21 +71,102 @@ class OfflineFirstTest extends TestCase
             'parts' => [['name' => 'Cable', 'quantity' => 1, 'status' => 'cambiado']]];
     }
 
-    public function test_reservation_is_scoped_to_one_device_even_for_the_same_technician(): void
+    public function test_online_handover_preserves_offline_changes_and_photos_as_a_conflict(): void
     {
+        Storage::fake('local');
         [$tech, $project, $record, $headers] = $this->fixture();
         $a = $headers + ['X-Kardex-Device' => (string) Str::uuid()];
         $b = $headers + ['X-Kardex-Device' => (string) Str::uuid()];
         $this->postJson('/api/mobile/records/1/reserve', [], $a)->assertOk()->assertJsonPath('reserved_here', true);
-        $this->postJson('/api/mobile/records/1/reserve', [], $b)->assertOk()->assertJsonPath('reserved_here', false);
-        $this->postJson('/api/mobile/replica', ['pending' => []], $b)->assertOk()
+        $old = $this->payload($record);
+        $old['observations'] = 'Trabajo sin conexión';
+        $photo = (string) Str::uuid();
+        $old['activities'][0]['photos'][] = $photo;
+        for ($n = 0; $n < 2; $n++) {
+            $this->postJson('/api/mobile/records/1/reserve', [], $b)->assertOk()
+                ->assertJsonPath('reserved_here', true)->assertJsonPath('version', $record->version + 1);
+        }
+        $this->postJson('/api/mobile/replica', ['pending' => []], $a)->assertOk()
             ->assertJsonPath('projects.0.assets.0.interventions.0.reserved_here', false);
-        $this->postJson('/api/mobile/records/1/technical', ['technical' => [], 'version' => $record->version], $b)->assertStatus(409);
-        $this->postJson('/api/mobile/changes', $this->payload($record), $b)->assertOk()->assertJsonPath('conflict', true);
-        $this->assertNull($record->fresh()->conclusions);
-        $this->postJson('/api/mobile/changes', $this->payload($record), $a)->assertOk()->assertJsonPath('conflict', false);
+        $this->postJson('/api/mobile/records/1/finish', ['version' => $record->version], $a)->assertJsonPath('released', false);
+        $this->postJson('/api/mobile/records/1/technical', ['technical' => [], 'version' => $record->version], $a)->assertStatus(409);
+        $this->postJson('/api/mobile/changes', $this->payload($record->fresh()), $b)->assertOk()->assertJsonPath('conflict', false);
+        $this->post('/api/mobile/evidence', ['uuid' => $photo, 'project_id' => $project->id,
+            'photo' => UploadedFile::fake()->image('offline.jpg')], $a)->assertOk();
+        $receipt = $this->postJson('/api/mobile/changes', $old, $a)->assertOk()->assertJsonPath('conflict', true)->json();
+        $this->postJson('/api/mobile/changes', $old, $a)->assertExactJson($receipt);
         $this->assertNull($record->fresh()->reserved_by);
         $this->assertSame('Completado', $record->fresh()->conclusions);
+        $this->assertNull($record->fresh()->observations);
+        $copy = DB::table('sync_operations')->where('uuid', $old['uuid'])->value('payload');
+        $this->assertSame('Trabajo sin conexión', json_decode($copy, true)['observations']);
+        $supervisor = $this->person('supervisor');
+        $project->users()->attach($supervisor);
+        $this->actingAs($supervisor)->get(route('conflicts.photo', [$record, $photo]))->assertOk();
+    }
+
+    public function test_legacy_reservation_recovery_and_mobile_logout(): void
+    {
+        [$tech, $project, $record, $headers] = $this->fixture();
+        $record->update(['reserved_by' => $tech->id, 'reservation_device' => null]);
+        $a = $headers + ['X-Kardex-Device' => (string) Str::uuid()];
+        $v = $this->postJson('/api/mobile/records/1/reserve', [], $a)->assertOk()->assertJsonPath('reserved_here', true)->json('version');
+        $other = $this->person();
+        $project->users()->attach($other);
+        $otherHeaders = ['Authorization' => 'Bearer '.app(MobileSyncController::class)->credentials($other)['token']];
+        $this->postJson('/api/mobile/records/1/reserve', [], $otherHeaders)->assertJsonPath('reserved_here', false);
+        $this->assertSame($tech->id, $record->fresh()->reserved_by);
+        $this->postJson('/api/mobile/records/1/finish', ['version' => $v], $a)->assertJsonPath('released', true);
+        $this->assertNull($record->fresh()->reserved_by);
+        $this->postJson('/api/mobile/records/1/reserve', [], $a)->assertOk();
+        $this->postJson('/api/mobile/logout', [], $a)->assertNoContent();
+        $this->assertNull($record->fresh()->reserved_by);
+    }
+
+    public function test_web_close_releases_only_clean_editor_and_logout_releases_own_web_reservation(): void
+    {
+        [$tech, $project, $record, $headers] = $this->fixture();
+        $this->postJson('/api/mobile/records/1/reserve', [], $headers)->assertOk();
+        $this->actingAs($tech);
+        Livewire::test(ProjectWorkspace::class, ['project' => $project])->call('openRecord', $record->id)
+            ->assertSet('modal', 'edit')->call('closeModal');
+        $this->assertNull($record->fresh()->reserved_by);
+        Livewire::test(ProjectWorkspace::class, ['project' => $project])->call('openRecord', $record->id)
+            ->set('form.observations', 'Sin guardar')->call('closeModal');
+        $this->assertSame($tech->id, $record->fresh()->reserved_by);
+        $this->post('/logout')->assertRedirect();
+        $this->assertNull($record->fresh()->reserved_by);
+    }
+
+    public function test_app_recovers_legacy_version_before_edit_and_never_releases_a_pending_save(): void
+    {
+        Storage::fake('local');
+        [$tech, $project, $record, $headers] = $this->fixture();
+        $record->update(['reserved_by' => $tech->id]);
+        $before = $this->postJson('/api/mobile/replica', ['pending' => []], $headers)->json();
+        $headers['X-Kardex-Device'] = (string) Str::uuid();
+        $reservation = $this->postJson('/api/mobile/records/1/reserve', [], $headers)->assertOk()->json();
+        $after = $this->postJson('/api/mobile/replica', ['pending' => []], $headers)->json();
+        auth()->forgetUser();
+        config(['mobile.enabled' => true, 'mobile.server_url' => 'https://kardex.example']);
+        Storage::disk('local')->put('profiles/'.$tech->id.'.installation', $headers['X-Kardex-Device']);
+        Http::fake(['*/replica' => Http::sequence()->push($before)->push($after),
+            '*/reserve' => Http::response($reservation), '*/finish' => Http::response(['released' => true])]);
+        $this->withSession(['mobile.owner' => $tech->id, 'mobile.user' => $tech->only('id','name','role'),
+            'mobile.token' => Crypt::encryptString('token')])->get('/mobile')->assertRedirect('/');
+        DB::setDefaultConnection('profile_'.$tech->id);
+        $local = Project::findOrFail($project->id);
+        Livewire::test(ProjectWorkspace::class, ['project' => $local])->call('openRecord', 1)
+            ->assertSet('modal', 'edit')->assertSet('editorVersion', $reservation['version'])
+            ->set('form.observations', 'Pendiente tras actualizar')->call('saveCurrentMaintenance')->assertHasNoErrors();
+        $uuid = Intervention::first()->pending_uuid;
+        $this->assertNotNull($uuid);
+        Livewire::test(ProjectWorkspace::class, ['project' => $local])->call('openRecord', 1)
+            ->assertSet('modal', 'edit')->call('closeModal');
+        Http::assertNotSent(fn ($r) => str_ends_with($r->url(), '/finish'));
+        $this->assertSame($uuid, Intervention::first()->pending_uuid);
+        $this->assertSame('Pendiente tras actualizar', Intervention::first()->observations);
+        DB::setDefaultConnection('sqlite');
     }
 
     public function test_possible_duplicate_waits_for_assigned_supervisor_and_replays_once(): void

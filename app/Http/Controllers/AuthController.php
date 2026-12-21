@@ -30,10 +30,17 @@ class AuthController extends Controller
                 return back()->withErrors(['review' => 'Hay cambios pendientes. Sincroniza antes de cerrar sesión.']);
             }
             try {
-                \App\Services\Device\DeviceProfile::server()->timeout(4)->post('logout');
+                $logout = \App\Services\Device\DeviceProfile::server()->timeout(4)->post('logout');
+                if ($logout->successful()) {
+                    \App\Models\Intervention::where('reserved_by', auth()->id())->where('reservation_device', 'here')
+                        ->whereNull('pending_uuid')->update(['reserved_by' => null, 'reservation_device' => null]);
+                }
             } catch (\Throwable $e) {
                 // Local sign-out also works when disconnected. Keep the owner's pending work.
             }
+        }
+        if (! config('mobile.enabled') && $r->user()?->role === 'tecnico') {
+            \App\Services\InterventionReservation::finish($r->user());
         }
         $nativeState = $r->session()->get('native_app_state');
         $deviceOrigin = MobileAppController::deviceOrigin();

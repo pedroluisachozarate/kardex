@@ -40,6 +40,7 @@ class MobileSyncController extends Controller
 
     public function logout(Request $request)
     {
+        \App\Services\InterventionReservation::finish($request->user());
         DB::table('mobile_tokens')->where('id', $request->attributes->get('mobile_token_id'))->delete();
 
         return response()->noContent();

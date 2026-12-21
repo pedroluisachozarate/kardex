@@ -26,13 +26,36 @@ class InterventionReservation
         return DB::transaction(function () use ($record, $user) {
             $i = Intervention::lockForUpdate()->findOrFail($record->id);
             abort_unless($i->asset->project->users()->whereKey($user->id)->exists(), 403);
-            if (in_array($i->status, ['borrador', 'observado']) && ! $i->reserved_by && $i->mobile_sync_complete) {
-                $i->update(['reserved_by' => $user->id, 'reservation_device' => self::device()]);
+            $device = self::device();
+            $transfer = $i->reserved_by === $user->id && $i->reservation_device !== $device;
+            if (in_array($i->status, ['borrador', 'observado']) && (! $i->reserved_by || $transfer) && $i->mobile_sync_complete) {
+                // A handover invalidates the previous offline copy, even on a later round trip.
+                $i->update(['reserved_by' => $user->id, 'reservation_device' => $device,
+                    'version' => $i->version + (int) $transfer]);
                 AuditLog::create(['user_id' => $user->id, 'intervention_id' => $i->id,
                     'action' => 'Reserva de edición', 'details' => ['version' => $i->version]]);
             }
 
             return $i;
+        });
+    }
+
+    public static function finish(User $user, ?Intervention $record = null, ?int $version = null): bool
+    {
+        return DB::transaction(function () use ($user, $record, $version) {
+            $query = Intervention::where('reserved_by', $user->id)->where('reservation_device', self::device())
+                ->whereIn('status', ['borrador', 'observado']);
+            if ($record) {
+                $query->whereKey($record->id)->where('version', $version);
+            }
+            $rows = $query->orderBy('id')->lockForUpdate()->get();
+            foreach ($rows as $i) {
+                $i->update(['reserved_by' => null, 'reservation_device' => null, 'version' => $i->version + 1]);
+                AuditLog::create(['user_id' => $user->id, 'intervention_id' => $i->id,
+                    'action' => 'Reserva liberada', 'details' => ['editor' => $user->id]]);
+            }
+
+            return $rows->isNotEmpty();
         });
     }
 

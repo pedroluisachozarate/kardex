@@ -23,6 +23,16 @@ class RecordAccess
 
             return DeviceProfile::canEdit($record) && $record->mobile_sync_complete;
         }
+        if ($draft && $record->remote_id && ! $record->pending_uuid && ! DeviceProfile::state()['online']
+            && ! DeviceProfile::canEdit($record) && (! $record->reserved_by || $record->reserved_by === $user->id)) {
+            // An explicit open can arrive before the reconnect event.
+            $state = app(Synchronize::class)->run();
+            if (empty($state['online']) || ! $record->fresh()) {
+                return false;
+            }
+            $record->refresh();
+            $draft = in_array($record->status, ['borrador', 'observado']);
+        }
         if ($record->remote_id && DeviceProfile::state()['online']) {
             try {
                 if ($draft && ! $record->pending_uuid) {
@@ -59,6 +69,30 @@ class RecordAccess
         }
 
         return DeviceProfile::canEdit($record) && $record->mobile_sync_complete;
+    }
+
+    public static function finish(Intervention $record, int $version): void
+    {
+        if ($record->reserved_by !== auth()->id() || $record->version !== $version || $record->pending_uuid || $record->pending_review) {
+            return;
+        }
+        if (! config('mobile.enabled')) {
+            InterventionReservation::finish(auth()->user(), $record, $version);
+
+            return;
+        }
+        if (! $record->remote_id || $record->reservation_device !== 'here' || ! DeviceProfile::state()['online']) {
+            return;
+        }
+        try {
+            $reply = DeviceProfile::server()->timeout(4)->post('records/'.$record->remote_id.'/finish', ['version' => $version]);
+            if ($reply->successful() && $reply->json('released') === true) {
+                Intervention::whereKey($record->id)->whereNull('pending_uuid')->where('version', $version)
+                    ->where('reservation_device', 'here')->update(['reserved_by' => null, 'reservation_device' => null]);
+            }
+        } catch (HttpClientException $e) {
+            // Keep the local reservation until the next confirmed snapshot.
+        }
     }
 
     public static function technical(Intervention $i, array $values): void

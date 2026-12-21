@@ -32,6 +32,9 @@ class ProjectWorkspace extends Component
     public ?int $editorVersion = null;
 
     #[Locked]
+    public ?string $openingFingerprint = null;
+
+    #[Locked]
     public ?string $lastOperation = null;
 
     #[Locked]
@@ -226,6 +229,13 @@ class ProjectWorkspace extends Component
 
     public function closeModal(): void
     {
+        if ($this->modal === 'edit' && $this->editorVersion !== null && $this->openingFingerprint === $this->editorFingerprint()
+            && ! collect($this->photoFiles)->flatten()->filter()->count() && ! collect($this->incomingPhotos)->flatten()->filter()->count()) {
+            $record = Intervention::whereHas('asset', fn ($q) => $q->where('project_id', $this->projectId))->find($this->interventionId);
+            if ($record) {
+                RecordAccess::finish($record, $this->editorVersion);
+            }
+        }
         if ($this->returnTo && $this->modal !== '') {
             $this->redirect($this->returnTo);
         } elseif ($this->modal === 'edit' || ($this->standaloneRecord && $this->modal !== '')) {
@@ -240,6 +250,11 @@ class ProjectWorkspace extends Component
         $this->access();
         $record = Intervention::whereHas('asset', fn ($query) => $query->where('project_id', $this->projectId))->findOrFail($id);
         $this->open(RecordAccess::open($record) ? 'edit' : 'view', $id);
+    }
+
+    private function editorFingerprint(): string
+    {
+        return hash('sha256', json_encode([$this->form, $this->technical, $this->activityData], JSON_THROW_ON_ERROR));
     }
 
     private function viewedIntervention(): Intervention
@@ -304,7 +319,7 @@ class ProjectWorkspace extends Component
         }
         if ($modal === 'edit') {
             $i = $this->editableIntervention();
-            if (! $i->reserved_by && ! config('mobile.enabled')) {
+            if (! config('mobile.enabled') && (! $i->reserved_by || $i->reservation_device)) {
                 $i = \App\Services\InterventionReservation::acquire($i, auth()->user());
             }
             abort_unless(DeviceProfile::canEdit($i) && $i->mobile_sync_complete, 403);
@@ -333,6 +348,7 @@ class ProjectWorkspace extends Component
         }
         $this->modal = $modal;
         $this->prepareActivityDates();
+        $this->openingFingerprint = $modal === 'edit' ? $this->editorFingerprint() : null;
     }
 
     private function editableIntervention(bool $lock = false): Intervention

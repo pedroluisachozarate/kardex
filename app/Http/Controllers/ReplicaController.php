@@ -127,6 +127,15 @@ class ReplicaController extends Controller
                 && $record->reservation_device === InterventionReservation::device(), 'editor' => $record->editor?->only('id', 'name', 'role')]);
     }
 
+    public function finish(Request $request, Intervention $intervention)
+    {
+        $user = $request->user();
+        abort_unless($user->role === 'tecnico' && $user->projects()->whereKey($intervention->asset->project_id)->exists(), 403);
+        $data = $request->validate(['version' => 'required|integer|min:0']);
+
+        return response()->json(['released' => InterventionReservation::finish($user, $intervention, $data['version'])]);
+    }
+
     public function unlock(Request $request, Intervention $intervention)
     {
         InterventionReservation::release($intervention, $request->user());
