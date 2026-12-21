@@ -1,15 +1,41 @@
-param([string]$BuildPath=(Join-Path (Split-Path -Parent $PSScriptRoot) 'native-build'))
+param([string]$BuildPath=(Join-Path (Split-Path -Parent $PSScriptRoot) 'native-build'),[switch]$LocalNetwork)
 $ErrorActionPreference='Stop'
 $setting=Get-Content (Join-Path $BuildPath '.env') | Where-Object {$_ -match '^KARDEX_SERVER_URL='} | Select-Object -First 1
 if(-not $setting){throw 'Falta KARDEX_SERVER_URL en la compilación.'}
 $uri=[Uri]($setting.Substring('KARDEX_SERVER_URL='.Length).Trim().Trim('"'))
 if($uri.Scheme -notin @('https','http') -or -not $uri.Host -or $uri.UserInfo){throw 'Dirección de servidor inválida.'}
 $origin=$uri.GetLeftPart([UriPartial]::Authority)
+if (!$LocalNetwork -and ($uri.Scheme -ne 'https' -or $uri.HostNameType -ne 'Dns' -or $uri.IsLoopback)) {throw 'Release requiere un dominio HTTPS.'}
+$main=Join-Path $BuildPath 'nativephp/android/app/src/main'
+$utf8=[Text.UTF8Encoding]::new($false)
+$manifest=Join-Path $main 'AndroidManifest.xml'
+$xml=[IO.File]::ReadAllText($manifest)
+$xml=$xml -replace 'android:allowBackup="true"','android:allowBackup="false"' -replace '\s+android:usesCleartextTraffic="(true|false)"',''
+$xml=$xml.Replace('<application','<application android:usesCleartextTraffic="false"')
+if (!$xml.Contains('androidx.profileinstaller.ProfileInstallReceiver')) {
+    $xml=$xml.Replace('</application>','<receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove"/></application>')
+}
+$xml=$xml -replace '\s*<uses-permission android:name="android.permission.(VIBRATE|FLASHLIGHT|ACCESS_NETWORK_STATE)"\s*/>',''
+[IO.File]::WriteAllText($manifest,$xml,$utf8)
+$res=Join-Path $main 'res/xml'
+$network='<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="system"/></trust-anchors></base-config>'
+if ($LocalNetwork -and $uri.Scheme -eq 'http') {
+    if ($uri.Host -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or $uri.HostNameType -ne 'IPv4') {throw 'Solo IP privada para pruebas.'}
+    $network+='<domain-config cleartextTrafficPermitted="true"><domain>'+$uri.Host+'</domain></domain-config>'
+}
+[IO.File]::WriteAllText((Join-Path $res 'network_security_config.xml'),$network+'</network-security-config>',$utf8)
+$exclude=(@('root','file','database','sharedpref','external','device_root','device_file','device_database','device_sharedpref') | ForEach-Object {'<exclude domain="'+$_+'" path="."/>'}) -join ''
+[IO.File]::WriteAllText((Join-Path $res 'backup_rules.xml'),'<full-backup-content>'+$exclude+'</full-backup-content>',$utf8)
+[IO.File]::WriteAllText((Join-Path $res 'data_extraction_rules.xml'),'<data-extraction-rules><cloud-backup>'+$exclude+'</cloud-backup><device-transfer>'+$exclude+'</device-transfer></data-extraction-rules>',$utf8)
+[IO.File]::WriteAllText((Join-Path $res 'file_paths.xml'),'<paths><cache-path name="camera" path="kardex-camera/"/><cache-path name="pdf" path="kardex-pdf/"/></paths>',$utf8)
 $assets=Join-Path $BuildPath 'nativephp/android/app/src/main/assets'
 New-Item -ItemType Directory -Path $assets -Force | Out-Null
 [IO.File]::WriteAllText((Join-Path $assets 'kardex-server.json'),(@{origin=$origin}|ConvertTo-Json -Compress),(New-Object System.Text.UTF8Encoding($false)))
 $path=Join-Path $BuildPath 'nativephp/android/app/src/main/java/com/nativephp/mobile/network/WebViewManager.kt'
 $content=Get-Content $path -Raw -Encoding UTF8
+$content=$content -replace 'WebView.setWebContentsDebuggingEnabled\([^)]*\)','WebView.setWebContentsDebuggingEnabled(false)'
+$content=$content.Replace('MIXED_CONTENT_ALWAYS_ALLOW','MIXED_CONTENT_NEVER_ALLOW')
+[IO.File]::WriteAllText($path,$content,$utf8)
 if($content -notmatch 'KARDEX_SERVER_NAVIGATION'){
     $property=@"
     // KARDEX_SERVER_NAVIGATION: only the configured server may stay inside the app.
@@ -27,24 +53,6 @@ if($content -notmatch 'KARDEX_SERVER_NAVIGATION'){
     $needle='    private val TAG = "PHPMonitor"'
     if(-not $content.Contains($needle)){throw 'Cambió la plantilla WebViewManager; revisar antes de aplicar la integración.'}
     $content=$content.Replace($needle,($needle+"`n"+$property))
-    $needle='            private val phpHandler = PHPWebViewClient(phpBridge, context as MainActivity)'
-    $fallback=@"
-
-            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                super.onReceivedError(view, request, error)
-                if (request.isForMainFrame && isKardexServer(request.url)) {
-                    view.post { view.loadUrl("http://127.0.0.1/mobile/offline?disconnected=1") }
-                }
-            }
-            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                super.onReceivedHttpError(view, request, response)
-                if (request.isForMainFrame && response.statusCode >= 500 && isKardexServer(request.url)) {
-                    view.post { view.loadUrl("http://127.0.0.1/mobile/offline?disconnected=1") }
-                }
-            }
-"@
-    if(-not $content.Contains($needle)){throw 'No se encontró el cliente principal del navegador.'}
-    $content=$content.Replace($needle,($needle+"`n"+$fallback))
     $needle='                if ((url.startsWith("http://") || url.startsWith("https://")) &&'
     if(-not $content.Contains($needle)){throw 'No se encontró el filtro de navegación externa.'}
     $content=$content.Replace($needle,('                if (request.isForMainFrame && isKardexServer(request.url)) return false'+"`n`n"+$needle))
@@ -117,31 +125,28 @@ if($content -notmatch 'KARDEX_LOCAL_RETURN'){
                     view.loadUrl(url)
                     return true
                 }
-                if (request.isForMainFrame && isKardexServer(request.url) &&
-                    (context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).activeNetwork == null) {
-                    Toast.makeText(context, "Sin conexión con tu PC. Puedes trabajar en tus borradores.", Toast.LENGTH_LONG).show()
-                    view.post { view.loadUrl("http://127.0.0.1/mobile/offline?disconnected=1") }
-                    return true
-                }
 "@
     if(-not $content.Contains($needle)){throw 'No se encontró la navegación para instalar el retorno local.'}
     $content=$content.Replace($needle,($navigation+"`n"+$needle))
-    $needle='            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {'
-    $legacy=@"
-            @Suppress("DEPRECATION")
-            override fun onReceivedError(view: WebView, code: Int, description: String?, failingUrl: String?) {
-                if (failingUrl != null && isKardexServer(Uri.parse(failingUrl))) {
-                    Toast.makeText(context, "No se pudo conectar con tu PC. Tus borradores siguen guardados.", Toast.LENGTH_LONG).show()
-                    view.post { view.loadUrl("http://127.0.0.1/mobile/offline?disconnected=1") }
-                }
-            }
-"@
-    if(-not $content.Contains($needle)){throw 'No se encontró el manejador de conexión.'}
-    $content=$content.Replace($needle,($legacy+"`n"+$needle))
-    $content=$content.Replace('                super.onReceivedError(view, request, error)','                // Both current and older WebViews route network failures to the local copy.')
-    $content=$content.Replace('                if (request.isForMainFrame && isKardexServer(request.url)) {'+"`n"+'                    view.post', '                if (request.isForMainFrame && isKardexServer(request.url)) {'+"`n"+'                    Toast.makeText(context, "No se pudo conectar con tu PC. Puedes seguir trabajando aquí.", Toast.LENGTH_LONG).show()'+"`n"+'                    view.post')
     [IO.File]::WriteAllText($path,$content,(New-Object System.Text.UTF8Encoding($false)))
 }
+# Upgrade an already prepared v12 shell without retaining network-error navigation.
+$content=Get-Content $path -Raw -Encoding UTF8
+$content=[regex]::Replace($content,'(?s)(private val phpHandler = PHPWebViewClient\(phpBridge, context as MainActivity\))\s+@Suppress\("DEPRECATION"\)\s+override fun onReceivedError.*?(?=            override fun shouldOverrideUrlLoading)',('$1'+"`n`n"))
+$content=[regex]::Replace($content,'(?s)                if \(request.isForMainFrame && isKardexServer\(request.url\) &&\s+\(context.getSystemService.*?(?=                // Handle system URL schemes)','')
+if($content -notmatch 'KardexPDF'){
+    $needle='        setupJavaScriptInterfaces()'
+    $pdf=@"
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(webView, "KardexPDF", APP_ORIGIN_RULES) { _, message, _, mainFrame, _ ->
+                if (mainFrame) message.data?.let { kardexAttachments.openLocalPdf(it) }
+            }
+        }
+"@
+    if(-not $content.Contains($needle)){throw 'Falta el punto de integración para PDF local.'}
+    $content=$content.Replace($needle,($needle+"`n"+$pdf))
+}
+[IO.File]::WriteAllText($path,$content,(New-Object System.Text.UTF8Encoding($false)))
 $activityPath=Join-Path $BuildPath 'nativephp/android/app/src/main/java/com/nativephp/mobile/ui/MainActivity.kt'
 $activity=Get-Content $activityPath -Raw -Encoding UTF8
 $activity=$activity.Replace('Box(modifier = Modifier.fillMaxSize().background(Color(0xFFF7F9FA)).windowInsetsPadding(WindowInsets.systemBars)) {','Box(modifier = Modifier.fillMaxSize()) {')

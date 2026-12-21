@@ -149,9 +149,9 @@ class KardexTest extends TestCase
         $this->assertSame(1, Equipment::count());
         $this->assertSame(5, Activity::count());
         $this->actingAs($this->user())->get('/')->assertOk()->assertSee('Resumen')
-            ->assertSee('href="'.route('administration', ['tab' => 'proyectos']).'"', false)
-            ->assertSee('Crear proyecto')
-            ->assertDontSee("'proyectos']) }}");
+            ->assertSee('href="'.route('administration').'"', false);
+        $this->get(route('administration', ['tab' => 'proyectos']))->assertOk()
+            ->assertSee('aria-label="Nuevo proyecto"', false);
         $this->get(route('interventions.show', Intervention::first()))->assertOk();
         $this->get(route('interventions.print', Intervention::first()))->assertOk()->assertHeader('content-type', 'application/pdf');
     }

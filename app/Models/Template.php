@@ -13,6 +13,11 @@ class Template extends Model
 
     protected $casts = ['fields' => 'array', 'preventive' => 'array', 'corrective' => 'array'];
 
+    public function syncVersion(): string
+    {
+        return hash('sha256', json_encode([$this->fields, $this->preventive, $this->corrective], JSON_UNESCAPED_UNICODE));
+    }
+
     public function hasKardex(): bool
     {
         return ProjectEquipment::where('template_id', $this->id)->exists();
@@ -51,6 +56,7 @@ class Template extends Model
             $drafts = Intervention::whereHas('asset', fn ($query) => $query->where('template_id', $this->id))
                 ->where('type', $type)->where('status', 'borrador')->doesntHave('activities')->lockForUpdate()->get();
             foreach ($drafts as $draft) {
+                $draft->increment('version');
                 foreach ($data[$kind] as $line) {
                     $parts = explode('|', $line, 2);
                     $draft->activities()->create(['name' => trim($parts[0]), 'procedure' => trim($parts[1] ?? '')]);

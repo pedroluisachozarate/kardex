@@ -35,7 +35,7 @@ foreach($folder in @('storage/app/private','storage/app/public','storage/framewo
 Get-ChildItem -LiteralPath (Join-Path $destination 'bootstrap/cache') -File | Where-Object {$_.Extension -eq '.php'} | Remove-Item
 $environment=@"
 APP_NAME=Kardex
-APP_ENV=local
+APP_ENV=production
 APP_KEY=
 APP_DEBUG=false
 APP_URL=http://localhost
@@ -50,7 +50,8 @@ KARDEX_MOBILE_ENABLED=true
 KARDEX_SERVER_URL=$ServerUrl
 KARDEX_MOBILE_LOCAL_HTTP=$($localHttp.ToString().ToLowerInvariant())
 NATIVEPHP_APP_ID=bo.kardex.mobile
-NATIVEPHP_APP_VERSION=DEBUG
+NATIVEPHP_APP_VERSION=1.0.13
+NATIVEPHP_APP_VERSION_CODE=13
 NATIVEPHP_START_URL=/mobile
 "@
 [IO.File]::WriteAllText((Join-Path $destination '.env'),$environment,(New-Object System.Text.UTF8Encoding($false)))
@@ -69,6 +70,6 @@ try {
     if($LASTEXITCODE -ne 0){throw 'No se pudo registrar la interfaz nativa.'}
     & $Php artisan native:install android --no-interaction
     if($LASTEXITCODE -ne 0){throw 'No se completó la instalación NativePHP. Revisa SDK, Java y 7zip.'}
-    & (Join-Path $PSScriptRoot 'configure-native.ps1') -BuildPath $destination
+    & (Join-Path $PSScriptRoot 'configure-native.ps1') -BuildPath $destination -LocalNetwork:$LocalNetwork
 } finally {Pop-Location}
 Write-Output "Preparado en $destination. Antes de compilar: comprobar plugins, cámara y guardar/sincronizar en dispositivo real."

@@ -12,6 +12,7 @@ class AuthController extends Controller
 {
     public function login(Request $r)
     {
+        abort_if(config('mobile.enabled'), 403);
         $validator = Validator::make($r->only('email', 'password'), ['email' => 'required|email', 'password' => 'required|string']);
         if ($validator->fails() || ! Auth::attempt([...$validator->validated(), 'active' => true], remember: true)) {
             return back()->withErrors(['login' => 'Los datos de acceso no son correctos.'])->onlyInput('email');
@@ -23,6 +24,13 @@ class AuthController extends Controller
 
     public function logout(Request $r)
     {
+        if (config('mobile.enabled')) {
+            try {
+                \App\Services\Device\DeviceProfile::server()->timeout(4)->post('logout');
+            } catch (\Throwable $e) {
+                // Local sign-out also works when disconnected. Keep the owner's pending work.
+            }
+        }
         $nativeState = $r->session()->get('native_app_state');
         $deviceOrigin = MobileAppController::deviceOrigin();
         if ($nativeState && $r->user()) {
@@ -41,6 +49,20 @@ class AuthController extends Controller
 
     public function password(Request $r)
     {
+        if (config('mobile.enabled')) {
+            try {
+                $response = \App\Services\Device\DeviceProfile::server()->post('password',
+                    $r->only('current_password', 'password', 'password_confirmation'));
+                if (! $response->successful() || ! $response->json('ok')) {
+                    return back()->withErrors($response->json('errors') ?: ['current_password' => 'No se pudo confirmar el cambio en el servidor.']);
+                }
+
+                return back()->with('password_updated', 'Contraseña actualizada correctamente.');
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                return back()->withErrors(['current_password' => 'Requiere conexión']);
+            }
+        }
+        $forced = $r->user()->must_change_password;
         $data = $r->validate(['current_password' => 'required|current_password', 'password' => ['required', Password::min(10)->letters()->numbers(), 'different:current_password'], 'password_confirmation' => 'required|same:password'], [
             'current_password.required' => 'Escribe tu contraseña actual.',
             'current_password.current_password' => 'La contraseña actual es incorrecta.',
@@ -53,8 +75,14 @@ class AuthController extends Controller
             'password.different' => 'La nueva contraseña debe ser diferente de la actual.',
         ]);
         $r->user()->update(['password' => $data['password'], 'must_change_password' => false]);
+        if ($r->routeIs('replica.password')) {
+            return response()->json(['ok' => true]);
+        }
         $r->session()->regenerate();
+        if ($forced) {
+            return redirect()->route($r->session()->get('native_unified') ? 'native.connect' : 'dashboard');
+        }
 
-        return redirect()->route('dashboard');
+        return redirect()->route('password.edit')->with('password_updated', 'Contraseña actualizada correctamente.');
     }
 }

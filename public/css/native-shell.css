@@ -1,6 +1,12 @@
 /* Only loaded when the session was opened by the Android app. */
 body{padding-top:var(--inset-top,0px);padding-bottom:var(--inset-bottom,0px)}
 @media(max-width:760px){.mobile-appbar{top:var(--inset-top,0px)}.sidebar{top:var(--inset-top,0px);height:calc(100dvh - var(--inset-top,0px) - var(--inset-bottom,0px))}}
-.native-offline-tools{display:grid;gap:8px;margin:12px 0}.native-offline-tools .button{width:100%;justify-content:flex-start;font-size:13px}.native-offline-tools small{display:block;padding:0 12px}
+#device-status{position:fixed;inset:0 0 auto;z-index:2147483600;text-align:center;padding:7px 12px;background:#075947;color:#fff;font-size:13px;line-height:1.4}
+body[data-device]{--inset-top:var(--device-bar,0px)}
+[data-blocked]{opacity:.56!important;cursor:not-allowed!important;filter:grayscale(1)}
+button[data-online-only][data-blocked]::after{content:"Requiere conexión";display:block;font-size:11px}
+button[data-online-only][data-blocked]{display:flex;flex-direction:column;gap:1px;height:auto;white-space:normal}
+[data-online-hint]{color:#64748b}
+@media(max-width:760px){body[data-device] .admin-overlay{top:var(--device-bar,0px);padding-top:0}body[data-device] .admin-modal{max-height:calc(100dvh - var(--device-bar,0px))}}
 
 .admin-overlay{padding-top:var(--inset-top,0px);padding-bottom:var(--inset-bottom,0px)}.admin-modal{max-height:calc(100dvh - var(--inset-top,0px) - var(--inset-bottom,0px) - 16px)}

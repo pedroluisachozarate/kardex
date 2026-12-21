@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Livewire\MobileWorkspace;
 use App\Models\Client;
 use App\Models\Intervention;
 use App\Models\MobileDraft;
@@ -139,16 +138,4 @@ class MobileSyncTest extends TestCase
         Http::assertSentCount(3);
     }
 
-    public function test_local_editor_saves_without_contacting_server_and_is_hidden_on_web(): void
-    {
-        $this->get('/mobile')->assertNotFound();
-        config(['mobile.enabled' => true]);
-        Http::preventStrayRequests();
-        $catalog = [['id' => 1, 'name' => 'Proyecto', 'templates' => [['id' => 2, 'name' => 'Cámara', 'fields' => [], 'preventive' => ['Limpieza'], 'corrective' => [], 'version' => str_repeat('a', 64)]]]];
-        $this->withSession(['mobile.owner' => 42, 'mobile.catalog' => $catalog]);
-        Livewire::test(MobileWorkspace::class)->call('newDraft')->set('form.project_id', 1)->set('form.template_id', 2)->call('save')->assertHasNoErrors();
-        $this->assertSame(1, MobileDraft::where('owner_id', 42)->count());
-        $this->assertSame('local', MobileDraft::first()->sync_status);
-        Http::assertNothingSent();
-    }
 }

@@ -19,6 +19,7 @@ class ActivityPhotoUploadController extends Controller
     {
         $user = $request->user();
         abort_unless($user->role === 'tecnico' && $project->users()->where('users.id', $user->id)->exists(), 403);
+        \App\Services\Device\DeviceProfile::requireWrite();
         if ($request->isJson() && $request->input('encoded_photo') !== null) {
             $encoded = $request->validate([
                 'encoded_photo' => 'required|array:name,data',
@@ -71,11 +72,15 @@ class ActivityPhotoUploadController extends Controller
         if ($editing) {
             $intervention = Intervention::whereHas('asset', fn ($query) => $query->where('project_id', $project->id))->with('activities')->findOrFail($data['intervention_id']);
             abort_unless(in_array($intervention->status, ['borrador', 'observado']), 409);
+            \App\Services\Device\DeviceProfile::requireWrite($intervention);
             abort_unless($intervention->type === $data['type'] && $intervention->asset->template_id === $template->id, 422);
             $lines = $intervention->activities->pluck('name')->all();
         }
         abort_unless(array_key_exists($data['activity_index'], $lines), 422);
         $references = (new FileUploadController)->validateAndStore($files, FileUploadConfiguration::disk());
+        if (config('mobile.enabled')) {
+            \App\Services\Device\DevicePhotos::trackUploads($project->id, $references);
+        }
 
         return response()->json(['token' => Crypt::encryptString(json_encode([
             'user_id' => $request->user()->id,

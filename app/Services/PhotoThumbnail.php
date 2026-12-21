@@ -13,7 +13,7 @@ class PhotoThumbnail
         $disk = Storage::disk('local');
         abort_unless($disk->exists($photo->path), 404, 'La fotografía ya no está disponible.');
         $key = hash('sha256', $photo->path.'|'.$disk->lastModified($photo->path).'|'.$disk->size($photo->path));
-        $path = 'photo-thumbnails/'.$key.'.jpg';
+        $path = config('mobile.enabled') ? $photo->path.'.thumb.jpg' : 'photo-thumbnails/'.$key.'.jpg';
         if (! $disk->exists($path)) {
             Cache::lock('thumbnail-'.$key, 30)->block(10, function () use ($disk, $photo, $path) {
                 if ($disk->exists($path)) {

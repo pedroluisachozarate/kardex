@@ -50,13 +50,16 @@ tr { page-break-inside:avoid; }
 .photo-box img { max-width:232pt; max-height:174pt; vertical-align:middle; }
 .caption { font-size:7.5pt; margin-top:5pt; }
 </style></head><body>
+@if(config('mobile.enabled') && ($i->pending_uuid || (in_array($i->status,['borrador','observado']) && ! \App\Services\Device\DeviceProfile::state()['online'])))
+<div style="position:fixed;bottom:-24pt;left:0;color:#945300;font-weight:bold;font-size:10pt">Borrador – sin sincronizar</div>
+@endif
 @php
 $states = ['pendiente'=>'Pendiente', 'realizado'=>'Realizado', 'no_realizado'=>'No realizado', 'no_aplica'=>'No aplica'];
 $date = \Illuminate\Support\Carbon::parse($record['date'])->format('d/m/Y');
 @endphp
 <div class="footer">KARDEX {{ $i->asset->kardex_code }} · {{ strtoupper($record['type']) }} · {{ $date }}</div>
 <div class="pdf-heading"><h1>KARDEX DE MANTENIMIENTO {{ strtoupper($record['type']) }}</h1></div>
-<table class="header metadata-row"><tr><td><span class="meta-label">Kardex: </span><span class="meta-value">{{ $i->asset->kardex_code }}</span></td><td><span class="meta-label">Mantenimiento: </span><span class="meta-value">{{ sprintf('%03d', $record['number']) }}</span></td><td><span class="meta-label">Fecha: </span><span class="meta-value">{{ $date }}</span></td><td><span class="meta-label">Estado: </span><span class="meta-value">{{ $i->status_label }}</span></td></tr></table>
+<table class="header metadata-row"><tr><td><span class="meta-label">Kardex: </span><span class="meta-value">{{ $i->asset->kardex_code }}</span></td><td><span class="meta-label">Mantenimiento: </span><span class="meta-value">{{ $i->number_label }}</span></td><td><span class="meta-label">Fecha: </span><span class="meta-value">{{ $date }}</span></td><td><span class="meta-label">Estado: </span><span class="meta-value">{{ $i->status_label }}</span></td></tr></table>
 <h2>DATOS DEL PROYECTO</h2>
 <table class="project"><tr><td class="key">Entidad</td><td>{{ $client }}</td></tr><tr><td class="key">Proyecto</td><td>{{ $project }}</td></tr>@if(!empty($record['location_text']))<tr><td class="key">Ubicación</td><td>{{ $record['location_text'] }}</td></tr>@endif</table>
 @if(count($technical))

@@ -50,18 +50,13 @@ class MobileSyncController extends Controller
         return Project::whereHas('users', fn ($q) => $q->where('users.id', $request->user()->id));
     }
 
-    private function version(Template $template): string
-    {
-        return hash('sha256', json_encode([$template->fields, $template->preventive, $template->corrective], JSON_UNESCAPED_UNICODE));
-    }
-
     public function catalog(Request $request)
     {
         $projects = $this->projects($request)->with('client', 'templates', 'assets.equipment', 'assets.interventions.activities')->get();
 
         return response()->json(['user_id' => $request->user()->id, 'projects' => $projects->map(fn ($p) => [
             'id' => $p->id, 'name' => $p->name, 'code' => $p->code, 'client' => $p->client->name,
-            'templates' => $p->templates->map(fn ($t) => ['id' => $t->id, 'name' => $t->name, 'fields' => $t->fields, 'preventive' => $t->preventive, 'corrective' => $t->corrective, 'version' => $this->version($t)]),
+            'templates' => $p->templates->map(fn ($t) => ['id' => $t->id, 'name' => $t->name, 'fields' => $t->fields, 'preventive' => $t->preventive, 'corrective' => $t->corrective, 'version' => $t->syncVersion()]),
             'equipment' => $p->assets->map(fn ($a) => ['id' => $a->id, 'number' => $a->number, 'kardex' => $a->kardex_code, 'template_id' => $a->template_id, 'identity' => $a->identity_data, 'technical' => $a->technical_data, 'interventions' => $a->interventions->map(fn ($i) => ['id' => $i->id, 'number' => $i->number, 'type' => $i->type, 'date' => $i->date->format('Y-m-d'), 'status' => $i->status, 'created_by' => $i->created_by, 'progress' => $i->progress])]),
         ])])->header('Cache-Control', 'no-store');
     }
@@ -85,7 +80,7 @@ class MobileSyncController extends Controller
                 return $existing;
             }
             $template = $project->templates()->findOrFail($data['template_id']);
-            abort_unless(hash_equals($this->version($template), $data['template_version']), 409, 'La configuración cambió. Conserva el borrador local y actualiza el catálogo antes de sincronizar.');
+            abort_unless(hash_equals($template->syncVersion(), $data['template_version']), 409, 'La configuración cambió. Conserva el borrador local y actualiza el catálogo antes de sincronizar.');
             $lines = $data['type'] === 'preventivo' ? $template->preventive : $template->corrective;
             abort_unless(array_is_list($data['activities']) && count($data['activities']) === count($lines), 422, 'Las actividades no coinciden con la configuración descargada.');
             $asset = null;
@@ -133,7 +128,9 @@ class MobileSyncController extends Controller
             $record = Intervention::lockForUpdate()->findOrFail($intervention->id);
             $confirmed = Photo::whereHas('activity', fn ($q) => $q->where('intervention_id', $record->id))->whereIn('mobile_uuid', $data['photos'])->count();
             abort_unless($confirmed === count($data['photos']), 409, 'Todavía faltan fotos por sincronizar.');
-            $record->update(['mobile_sync_complete' => true]);
+            if (! $record->mobile_sync_complete) {
+                $record->update(['mobile_sync_complete' => true, 'version' => $record->version + 1]);
+            }
         });
 
         return response()->json(['complete' => true, 'intervention_id' => $intervention->id]);
@@ -153,6 +150,7 @@ class MobileSyncController extends Controller
 
                     return $existing;
                 }
+                abort_unless(! $record->mobile_sync_complete && $record->mobile_uuid && ! $record->reserved_by, 409);
                 abort_unless($record->status === 'borrador', 409, 'El Kardex ya no está en borrador. Conserva la foto local.');
                 abort_if($activity->photos()->count() >= 10, 422, 'Máximo 10 fotos por actividad.');
                 $stored = $request->file('photo')->store('photos', 'local');

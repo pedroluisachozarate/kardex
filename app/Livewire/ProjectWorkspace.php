@@ -9,6 +9,9 @@ use App\Models\Photo;
 use App\Models\Project;
 use App\Models\Template;
 use App\Models\User;
+use App\Services\Device\DeviceProfile;
+use App\Services\Device\RecordAccess;
+use App\Services\MaintenanceFields;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -24,6 +27,15 @@ class ProjectWorkspace extends Component
 {
     use WithFileUploads;
     use \Livewire\WithPagination;
+
+    #[Locked]
+    public ?int $editorVersion = null;
+
+    #[Locked]
+    public ?string $lastOperation = null;
+
+    #[Locked]
+    public array $originalTechnical = [];
 
     public array $activityData = [];
 
@@ -103,11 +115,23 @@ class ProjectWorkspace extends Component
     {
         $this->access();
         abort_unless(auth()->user()->role === 'supervisor', 403);
+        if (config('mobile.enabled')) {
+            $i = Intervention::whereHas('asset', fn ($q) => $q->where('project_id', $this->projectId))->findOrFail($interventionId);
+            try {
+                $response = DeviceProfile::server()->post('records/'.$i->remote_id.'/delete')->throw();
+                abort_unless($response->json('ok'), 409);
+                app(\App\Services\Device\Synchronize::class)->run();
+            } catch (\Illuminate\Http\Client\HttpClientException $e) {
+                throw ValidationException::withMessages(['delete' => 'Requiere conexión y confirmación del servidor.']);
+            }
+            return;
+        }
         $paths = [];
         DB::transaction(function () use ($interventionId, &$paths) {
             $record = Intervention::whereHas('asset', fn ($q) => $q->where('project_id', $this->projectId))->findOrFail($interventionId);
             $asset = $this->project()->assets()->lockForUpdate()->findOrFail($record->project_equipment_id);
             $record = $asset->interventions()->lockForUpdate()->findOrFail($interventionId);
+            abort_if($record->has_conflict || $record->reserved_by, 409, 'Revisa el conflicto o libera la reserva antes de eliminar.');
             $activities = $record->activities()->pluck('id');
             $photos = Photo::whereIn('activity_id', $activities);
             $paths = (clone $photos)->pluck('path')->all();
@@ -128,6 +152,7 @@ class ProjectWorkspace extends Component
     {
         $this->access();
         abort_unless(auth()->user()->role === 'supervisor', 403);
+        abort_if(config('mobile.enabled'), 403, 'Requiere conexión');
         DB::transaction(function () use ($assetId) {
             $asset = $this->project()->assets()->lockForUpdate()->findOrFail($assetId);
             if ($asset->interventions()->exists()) {
@@ -214,7 +239,7 @@ class ProjectWorkspace extends Component
     {
         $this->access();
         $record = Intervention::whereHas('asset', fn ($query) => $query->where('project_id', $this->projectId))->findOrFail($id);
-        $this->open(in_array($record->status, ['borrador', 'observado']) && auth()->user()->role === 'tecnico' ? 'edit' : 'view', $id);
+        $this->open(RecordAccess::open($record) ? 'edit' : 'view', $id);
     }
 
     private function viewedIntervention(): Intervention
@@ -229,11 +254,12 @@ class ProjectWorkspace extends Component
     {
         $this->access(! in_array($modal, ['asset', 'intervention', 'edit', 'view']));
         abort_unless(in_array($modal, ['type', 'preview-type', 'asset', 'members', 'intervention', 'edit', 'view']), 404);
-        if ($modal === 'asset') {
-            abort_unless(auth()->user()->role === 'tecnico', 403);
-        }
+        $this->editorVersion = null;
+        $this->lastOperation = null;
+        $this->originalTechnical = [];
         if (in_array($modal, ['asset', 'intervention'])) {
             abort_unless(auth()->user()->role === 'tecnico', 403);
+            DeviceProfile::requireWrite();
         }
         $this->resetValidation();
         $this->editing = $id;
@@ -278,7 +304,13 @@ class ProjectWorkspace extends Component
         }
         if ($modal === 'edit') {
             $i = $this->editableIntervention();
-            $this->form = $i->only('type', 'location_text', 'fault', 'diagnosis', 'observations', 'conclusions', 'recommendations', 'fiscal', 'agent');
+            if (! $i->reserved_by && ! config('mobile.enabled')) {
+                $i = \App\Services\InterventionReservation::acquire($i, auth()->user());
+            }
+            abort_unless(DeviceProfile::canEdit($i) && $i->mobile_sync_complete, 403);
+            $this->editorVersion = $i->version;
+            $this->lastOperation = $i->pending_uuid;
+            $this->form = $i->only('measurements', 'parts', 'type', 'location_text', 'fault', 'diagnosis', 'observations', 'conclusions', 'recommendations', 'fiscal', 'agent');
             $this->form += ['date' => $i->date->toDateString(), 'template_id' => $i->asset->template_id];
             $template = $this->editorTemplate($i);
             foreach ($template->fields as $key => $field) {
@@ -293,6 +325,7 @@ class ProjectWorkspace extends Component
                 }
                 $this->technical[$key] = $value;
             }
+            $this->originalTechnical = $this->technical;
             $bucket = $template->id.'_'.$i->type;
             foreach ($i->activities as $key => $activity) {
                 $this->activityData[$bucket][$key] = $activity->only('result', 'notes', 'procedure') + ['performed_on' => $activity->performed_on ?: now()->toDateString()];
@@ -309,6 +342,11 @@ class ProjectWorkspace extends Component
         $query = Intervention::whereHas('asset', fn ($query) => $query->where('project_id', $this->projectId));
         $i = $query->when($lock, fn ($query) => $query->lockForUpdate())->with('asset.template', 'activities.photos')->findOrFail($this->interventionId);
         abort_unless(in_array($i->status, ['borrador', 'observado']), 409, 'Solo se puede editar un borrador o un Kardex observado.');
+
+        if ($lock) {
+            DeviceProfile::requireWrite($i);
+            abort_unless($i->version === $this->editorVersion || config('mobile.enabled'), 409, 'El Kardex cambió. Vuelve a abrirlo.');
+        }
 
         return $i;
     }
@@ -471,6 +509,7 @@ class ProjectWorkspace extends Component
 
     private function authorizePhotoEditor(): void
     {
+        DeviceProfile::requireWrite($this->modal === 'edit' ? $this->editableIntervention() : null);
         if ($this->modal === 'edit') {
             $this->editableIntervention();
         } else {
@@ -569,6 +608,9 @@ class ProjectWorkspace extends Component
         $this->access();
         abort_unless(auth()->user()->role === 'tecnico', 403);
         abort_unless($this->modal === 'asset', 403);
+        DeviceProfile::requireWrite();
+        $this->validate(MaintenanceFields::rules('form.'));
+        abort_if(config('mobile.enabled') && ! empty($this->form['equipment_id']), 403);
         $this->validate(['form.template_id' => ['required', Rule::exists('templates', 'id')->where('project_id', $this->projectId)], 'form.equipment_id' => 'nullable|exists:equipment,id']);
         $template = $this->project()->templates()->findOrFail($this->form['template_id']);
         if (! empty($this->form['equipment_id'])) {
@@ -617,7 +659,7 @@ class ProjectWorkspace extends Component
         try {
             DB::transaction(function () use ($template, $bucket, $activityLines, $sendToReview, &$storedPhotos) {
                 $p = Project::lockForUpdate()->findOrFail($this->projectId);
-                $identityData = ['name' => $template->name.' #'.$p->code.'-'.sprintf('%03d', $p->next_kardex)];
+                $identityData = ['name' => $template->name.(config('mobile.enabled') ? ' · Provisional' : ' #'.$p->code.'-'.sprintf('%03d', $p->next_kardex))];
                 foreach ($template->fields as $key => $field) {
                     $identity = $this->identityField($field['name']);
                     if ($identity && filled($this->technical[$key] ?? null)) {
@@ -632,12 +674,12 @@ class ProjectWorkspace extends Component
                 foreach ($template->fields as $key => $field) {
                     $data[$field['name']] = ['value' => $this->technical[$key] ?? null, 'unit' => $field['unit']];
                 }
-                $asset = $p->assets()->create(['equipment_id' => $equipment->id, 'template_id' => $template->id, 'technical_data' => $data, 'number' => $p->next_kardex, 'next_intervention' => 2]);
-                $values = collect($this->form)->only('date', 'type', 'location_text', 'observations', 'conclusions', 'recommendations', 'fiscal', 'agent')->all();
+                $asset = $p->assets()->create(['equipment_id' => $equipment->id, 'template_id' => $template->id, 'technical_data' => $data, 'number' => $p->next_kardex, 'next_intervention' => config('mobile.enabled') ? 1000000001 : 2]);
+                $values = collect($this->form)->only('measurements', 'parts', 'date', 'type', 'location_text', 'observations', 'conclusions', 'recommendations', 'fiscal', 'agent')->all();
                 if ($this->form['type'] === 'correctivo') {
                     $values += collect($this->form)->only('fault', 'diagnosis')->all();
                 }
-                $intervention = $asset->interventions()->create($values + ['created_by' => auth()->id(), 'number' => 1, 'status' => 'borrador']);
+                $intervention = $asset->interventions()->create($values + ['created_by' => auth()->id(), 'number' => config('mobile.enabled') ? 1000000000 : 1, 'status' => 'borrador']);
                 foreach ($activityLines as $key => $line) {
                     $parts = explode('|', $line, 2);
                     $entry = $this->activityData[$bucket][$key] ?? [];
@@ -654,13 +696,19 @@ class ProjectWorkspace extends Component
                         }
                         $storedPhotos[] = $path;
                         $activity->photos()->create(['uploaded_by' => auth()->id(), 'path' => $path]);
+                        \App\Services\Device\DevicePhotos::stored($file);
                     }
                 }
                 if ($sendToReview) {
                     if ($message = $intervention->reviewValidationMessage()) {
                         throw ValidationException::withMessages(['review' => $message]);
                     }
-                    $intervention->update(['status' => 'revision']);
+                    if (! config('mobile.enabled')) {
+                        $intervention->update(['status' => 'revision']);
+                    }
+                }
+                if (config('mobile.enabled')) {
+                    DeviceProfile::queue($intervention, $sendToReview);
                 }
                 AuditLog::create(['user_id' => auth()->id(), 'intervention_id' => $intervention->id, 'action' => $sendToReview ? 'Kardex registrado y enviado a revisión' : 'Kardex registrado como borrador']);
                 $p->increment('next_kardex');
@@ -672,17 +720,21 @@ class ProjectWorkspace extends Component
         }
         $this->photoFiles = [];
         $this->dispatch('kardex-saved');
-        $this->done($sendToReview ? 'Kardex guardado y enviado a revisión.' : 'Equipo y Kardex guardados como borrador.', 'equipment');
+        $this->done($sendToReview ? (config('mobile.enabled') ? 'Pendiente de envío' : 'Kardex guardado y enviado a revisión.') : 'Equipo y Kardex guardados como borrador.', 'equipment');
     }
 
     public function createIntervention()
     {
         $this->access();
         abort_if(auth()->user()->role !== 'tecnico' || $this->modal !== 'intervention', 403);
+        DeviceProfile::requireWrite();
         $this->validate(['form.type' => ['required', Rule::in(['preventivo', 'correctivo'])], 'form.date' => 'required|date']);
         $i = DB::transaction(function () {
             $a = $this->project()->assets()->lockForUpdate()->findOrFail($this->editing);
             $i = $a->interventions()->create(['created_by' => auth()->id(), 'number' => $a->next_intervention, 'type' => $this->form['type'], 'date' => $this->form['date']]);
+            if (config('mobile.enabled')) {
+                DeviceProfile::queue($i, false);
+            }
             $a->increment('next_intervention');
             foreach (($i->type === 'preventivo' ? $a->template->preventive : $a->template->corrective) as $line) {
                 $parts = explode('|', $line, 2);
@@ -701,6 +753,8 @@ class ProjectWorkspace extends Component
     {
         abort_unless($this->modal === 'edit', 403);
         $i = $this->editableIntervention();
+        DeviceProfile::requireWrite($i);
+        $this->validate(MaintenanceFields::rules('form.'));
         $template = $this->editorTemplate($i);
         $this->validate([
             'form.template_id' => ['required', Rule::in([$i->asset->template_id])],
@@ -740,6 +794,10 @@ class ProjectWorkspace extends Component
             DB::transaction(function () use ($template, $bucket, $sendToReview, &$storedPhotos) {
                 $i = $this->editableIntervention(true);
                 $asset = $this->project()->assets()->lockForUpdate()->findOrFail($i->project_equipment_id);
+                $changeTechnical = $this->technical != $this->originalTechnical;
+                if (config('mobile.enabled') && $changeTechnical) {
+                    RecordAccess::technical($i, $this->technical);
+                }
                 $technical = $asset->technical_data ?? [];
                 $identity = [];
                 foreach ($template->fields as $key => $field) {
@@ -758,11 +816,13 @@ class ProjectWorkspace extends Component
                         }
                     }
                 }
-                $asset->update(['technical_data' => $technical]);
-                if ($identity) {
+                if ($changeTechnical || ! config('mobile.enabled')) {
+                    $asset->update(['technical_data' => $technical]);
+                }
+                if ($identity && ($changeTechnical || ! config('mobile.enabled'))) {
                     $asset->equipment->update($identity);
                 }
-                $i->update(collect($this->form)->only('date', 'location_text', 'fault', 'diagnosis', 'observations', 'conclusions', 'recommendations', 'fiscal', 'agent')->all());
+                $i->update(collect($this->form)->only('measurements', 'parts', 'date', 'location_text', 'fault', 'diagnosis', 'observations', 'conclusions', 'recommendations', 'fiscal', 'agent')->all());
                 foreach ($i->activities as $key => $activity) {
                     if ($activity->photos()->count() + count($this->photoFiles[$bucket][$key] ?? []) > 10) {
                         throw ValidationException::withMessages(["photoFiles.$bucket.$key" => 'Puedes agregar hasta 10 fotos por actividad.']);
@@ -780,6 +840,7 @@ class ProjectWorkspace extends Component
                         }
                         $storedPhotos[] = $path;
                         $activity->photos()->create(['uploaded_by' => auth()->id(), 'path' => $path]);
+                        \App\Services\Device\DevicePhotos::stored($file);
                     }
                 }
                 if (! $sendToReview) {
@@ -791,9 +852,21 @@ class ProjectWorkspace extends Component
                         throw ValidationException::withMessages(['review' => $message]);
                     }
                     $previousStatus = $i->status;
-                    $i->update(['status' => 'revision', 'review_note' => null]);
+                    // The device only changes status after receiving a server receipt.
                     AuditLog::create(['user_id' => auth()->id(), 'intervention_id' => $i->id, 'action' => 'Estado: '.$previousStatus.' → revision']);
                 }
+                if (config('mobile.enabled') && ! $changeTechnical && $i->version !== $this->editorVersion && ! $i->pending_uuid) {
+                    $receipt = $this->lastOperation ? DB::table('sync_operations')->where('uuid', $this->lastOperation)
+                        ->where('intervention_id', $i->id)->value('receipt') : null;
+                    $ack = $receipt ? json_decode($receipt, true) : null;
+                    if (! $ack || $ack['conflict'] || $ack['version'] !== $i->version) {
+                        $i->version = $this->editorVersion;
+                    }
+                }
+                DeviceProfile::queue($i, $sendToReview);
+                $this->lastOperation = $i->pending_uuid;
+                $this->editorVersion = $i->version;
+                $this->originalTechnical = $this->technical;
             });
         } catch (\Throwable $exception) {
             Storage::disk('local')->delete($storedPhotos);
@@ -812,6 +885,21 @@ class ProjectWorkspace extends Component
         $this->resetValidation();
         $this->dispatch('kardex-saved');
         $this->message = 'Cambios guardados.';
+    }
+
+    public function addLine(string $group): void
+    {
+        abort_unless(in_array($group, ['parts', 'measurements']) && in_array($this->modal, ['asset', 'edit']), 403);
+        DeviceProfile::requireWrite($this->modal === 'edit' ? $this->editableIntervention() : null);
+        abort_if(count($this->form[$group] ?? []) >= 100, 422);
+        $this->form[$group][] = $group === 'parts' ? ['name' => '', 'quantity' => 1, 'status' => 'pendiente'] : ['name' => '', 'value' => '', 'unit' => ''];
+    }
+
+    public function removeLine(string $group, int $key): void
+    {
+        abort_unless(in_array($group, ['parts', 'measurements']) && isset($this->form[$group][$key]), 403);
+        DeviceProfile::requireWrite($this->modal === 'edit' ? $this->editableIntervention() : null);
+        array_splice($this->form[$group], $key, 1);
     }
 
     public function readyForReview(): bool

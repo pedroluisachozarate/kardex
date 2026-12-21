@@ -1,0 +1,365 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Http\Controllers\MobileSyncController;
+use App\Livewire\ProjectWorkspace;
+use App\Models\AuditLog;
+use App\Models\Client;
+use App\Models\Equipment;
+use App\Models\Intervention;
+use App\Models\MobileDraft;
+use App\Models\Photo;
+use App\Models\Project;
+use App\Models\User;
+use App\Services\Device\DevicePhotos;
+use App\Services\Device\DeviceProfile;
+use App\Services\Device\Outbox;
+use App\Services\KardexPdf;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+class OfflineFirstTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function tearDown(): void
+    {
+        DB::setDefaultConnection('sqlite');
+        foreach (array_keys(DB::getConnections()) as $name) {
+            if (str_starts_with($name, 'profile_')) {
+                DB::purge($name);
+            }
+        }
+        parent::tearDown();
+    }
+
+    private function person(string $role = 'tecnico'): User
+    {
+        return User::factory()->create(['role' => $role, 'active' => true, 'must_change_password' => false]);
+    }
+
+    private function fixture(): array
+    {
+        $tech = $this->person();
+        $p = Project::create(['client_id' => Client::create(['name' => 'Cliente'])->id, 'name' => 'Asignado', 'description' => 'S', 'next_kardex' => 2]);
+        $p->users()->attach($tech);
+        $t = $p->templates()->create(['name' => 'Equipo', 'fields' => [], 'preventive' => ['Inspección'], 'corrective' => []]);
+        $a = $p->assets()->create(['equipment_id' => Equipment::create(['name' => 'Motor'])->id, 'template_id' => $t->id,
+            'number' => 1, 'next_intervention' => 2, 'technical_data' => []]);
+        $i = $a->interventions()->create(['number' => 1, 'type' => 'preventivo', 'date' => today(), 'created_by' => $tech->id]);
+        $i->activities()->create(['name' => 'Inspección']);
+        $token = app(MobileSyncController::class)->credentials($tech)['token'];
+
+        return [$tech, $p, $i->fresh(), ['Authorization' => 'Bearer '.$token]];
+    }
+
+    private function payload(Intervention $i): array
+    {
+        return ['uuid' => (string) Str::uuid(), 'project_id' => $i->asset->project_id, 'template_id' => $i->asset->template_id,
+            'template_version' => $i->asset->template->syncVersion(), 'asset_id' => $i->asset->id, 'intervention_id' => $i->id,
+            'version' => $i->version, 'type' => $i->type, 'date' => today()->toDateString(), 'review' => false,
+            'conclusions' => 'Completado', 'activities' => [['result' => 'realizado', 'photos' => []]],
+            'measurements' => [['name' => 'Voltaje', 'value' => '12', 'unit' => 'V']],
+            'parts' => [['name' => 'Cable', 'quantity' => 1, 'status' => 'cambiado']]];
+    }
+
+    public function test_push_is_atomic_and_idempotent_and_allocates_numbers_after_all_photos(): void
+    {
+        Storage::fake('local');
+        [$tech, $p, $i, $h] = $this->fixture();
+        $d = array_replace($this->payload($i), ['asset_id' => null, 'intervention_id' => null, 'review' => true]);
+        $uuid = (string) Str::uuid();
+        $d['activities'][0]['photos'][] = $uuid;
+        $this->postJson('/api/mobile/changes', $d, $h)->assertStatus(409);
+        $this->assertSame(1, Intervention::count());
+        $this->post('/api/mobile/evidence', ['project_id' => $p->id, 'uuid' => $uuid,
+            'photo' => UploadedFile::fake()->image('evidence.jpg')], $h)->assertOk();
+        $r = $this->postJson('/api/mobile/changes', $d, $h)->assertOk()->assertJsonPath('status', 'revision')
+            ->assertJsonPath('asset_number', 2)->assertJsonPath('number', 1)->json();
+        $this->postJson('/api/mobile/changes', $d, $h)->assertExactJson($r);
+        $this->assertSame(2, Intervention::count());
+        $this->assertSame(1, Photo::count());
+        $this->assertSame('Cable', Intervention::find($r['intervention_id'])->parts[0]['name']);
+        $this->assertSame('12', Intervention::find($r['intervention_id'])->measurements[0]['value']);
+        $d['asset_id'] = $r['asset_id'];
+        $d['activities'][0]['photos'] = [];
+        $d['uuid'] = (string) Str::uuid();
+        $this->postJson('/api/mobile/changes', $d, $h)->assertOk()->assertJsonPath('number', 2);
+        $this->assertSame(2, $p->assets()->count());
+    }
+
+    public function test_reservation_manual_release_and_conflict_keep_both_versions(): void
+    {
+        [$tech, $p, $i, $h] = $this->fixture();
+        $other = $this->person();
+        $supervisor = $this->person('supervisor');
+        $p->users()->attach([$other->id, $supervisor->id]);
+        $this->actingAs($tech)->get(route('interventions.show', $i))->assertOk();
+        $this->assertSame($tech->id, $i->fresh()->reserved_by);
+        $this->actingAs($other)->get(route('interventions.show', $i))->assertSee('En edición por')->assertSee($tech->name)->assertSee('Consultar Kardex');
+        $this->patch(route('interventions.update', $i), ['date' => today()->toDateString()])->assertStatus(409);
+        $this->post(route('interventions.unlock', $i))->assertForbidden();
+        $this->actingAs($supervisor)->post(route('interventions.unlock', $i))->assertRedirect();
+        $this->assertNull($i->fresh()->reserved_by);
+        $d = $this->payload($i);
+        $this->postJson('/api/mobile/changes', $d, $h)->assertOk()->assertJsonPath('conflict', true);
+        $this->postJson('/api/mobile/changes', $d, $h)->assertOk()->assertJsonPath('conflict', true);
+        $this->assertNull($i->fresh()->conclusions);
+        $this->assertDatabaseCount('sync_operations', 1);
+        $this->actingAs($supervisor)->get(route('interventions.show', $i))->assertOk()->assertSee('Conflicto – revisar')->assertSee('Completado');
+    }
+
+    public function test_pull_filters_projects_and_discarded_changes_are_audited_once(): void
+    {
+        [$tech, $p, $i, $h] = $this->fixture();
+        Project::create(['client_id' => $p->client_id, 'name' => 'Privado', 'description' => 'S']);
+        $snapshot = $this->postJson('/api/mobile/replica', ['pending' => []], $h)->assertOk()
+            ->assertJsonCount(1, 'projects')->assertJsonPath('projects.0.assets.0.interventions.0.activities.0.name', 'Inspección')->json();
+        $this->assertStringNotContainsString('password', json_encode($snapshot));
+        $this->postJson('/api/mobile/replica', ['pending' => [], 'digest' => $snapshot['digest']], $h)->assertJsonMissingPath('projects');
+        $p->users()->detach($tech);
+        $request = ['pending' => [['uuid' => (string) Str::uuid(), 'project_id' => $p->id]]];
+        $this->postJson('/api/mobile/replica', $request, $h)->assertJsonCount(0, 'projects')
+            ->assertJsonPath('discarded.0', $request['pending'][0]['uuid']);
+        $this->postJson('/api/mobile/replica', $request, $h)->assertOk();
+        $this->assertSame(1, AuditLog::where('action', 'Cambio local descartado')->count());
+        $tech->update(['active' => false]);
+        $request['pending'][0]['uuid'] = (string) Str::uuid();
+        $this->postJson('/api/mobile/replica', $request, $h)->assertForbidden()->assertJsonPath('purge', true)->assertJsonMissingPath('projects');
+        $this->postJson('/api/mobile/changes', $this->payload($i), $h)->assertForbidden();
+        $this->assertSame(2, AuditLog::where('action', 'Cambio local descartado')->count());
+    }
+
+    public function test_project_revocation_requires_audit_confirmation_and_keeps_the_other_project(): void
+    {
+        Storage::fake('local');
+        [$tech, $project, $i, $headers] = $this->fixture();
+        $second = Project::create(['client_id' => $project->client_id, 'name' => 'Vigente', 'description' => 'S']);
+        $second->users()->attach($tech);
+        $snapshot = $this->postJson('/api/mobile/replica', ['pending' => []], $headers)->assertOk()->json();
+        $project->users()->detach($tech);
+        $uuid = (string) Str::uuid();
+        $revoked = $this->postJson('/api/mobile/replica', ['pending' => [['uuid' => $uuid, 'project_id' => $project->id]]], $headers)
+            ->assertJsonPath('discarded.0', $uuid)->assertJsonCount(1, 'assigned')->json();
+        auth()->forgetUser();
+        config(['mobile.enabled' => true, 'mobile.server_url' => 'https://kardex.example']);
+        Http::fake(['*/replica' => Http::sequence()
+            ->push($snapshot)
+            ->push(['user_id' => $tech->id, 'assigned' => [], 'digest' => $snapshot['digest']])
+            ->push(array_replace($revoked, ['discarded' => []]))
+            ->push($revoked)]);
+        $this->withSession(['mobile.owner' => $tech->id, 'mobile.user' => $tech->only('id', 'name', 'role'),
+            'mobile.token' => Crypt::encryptString('token')])->get('/mobile')->assertRedirect('/');
+        $db = DB::connection('profile_'.$tech->id);
+        $db->table('interventions')->update(['pending_uuid' => $uuid]);
+        $this->postJson('/device/sync')->assertJsonPath('retry', true);
+        $this->assertSame(2, $db->table('projects')->count());
+        $this->postJson('/device/sync')->assertJsonPath('retry', true);
+        $this->assertSame($uuid, $db->table('interventions')->value('pending_uuid'));
+        $this->postJson('/device/sync')->assertJsonPath('removed.0', $project->id)->assertJsonPath('pending', 0);
+        $this->assertSame([$second->id], $db->table('projects')->pluck('id')->all());
+        $this->assertSame(0, $db->table('equipment')->count());
+        $this->assertSame(0, $db->table('activities')->count());
+        $this->get('/proyectos')->assertOk()->assertSee('Vigente')->assertDontSee('Asignado');
+    }
+
+    public function test_real_handoff_maintains_an_isolated_replica_using_the_main_screens(): void
+    {
+        Storage::fake('local');
+        [$tech, $p, $i, $h] = $this->fixture();
+        $snapshot = $this->postJson('/api/mobile/replica', ['pending' => []], $h)->assertOk()->json();
+        auth()->forgetUser();
+        $state = Str::random(64);
+        config(['mobile.enabled' => true, 'mobile.desktop_runtime' => true, 'mobile.server_url' => 'https://kardex.example']);
+        Http::fake(['*/handoff' => Http::response(['token' => 'device-token', 'user' => $tech->only('id', 'name', 'role')]),
+            '*/replica' => Http::response($snapshot)]);
+        $this->withSession(['mobile.app_state' => $state])->get('/mobile/handoff?state='.$state.'&code='.Str::random(64))
+            ->assertRedirect('/')->assertSessionHas('mobile.owner', $tech->id);
+        $this->assertSame('device-token', Crypt::decryptString(session('mobile.token')));
+        $this->get('/proyectos')->assertOk()->assertSee('Asignado')->assertSee('Liberar espacio')->assertDontSee('Descargar mis proyectos');
+        $this->get('/proyectos/'.$p->id)->assertOk()->assertSee('Motor')->assertSee('Agregar equipo');
+        $this->get('/mobile/offline')->assertNotFound();
+        $this->assertSame(1, DB::connection('profile_'.$tech->id)->table('activities')->count());
+        $this->assertSame(1, Intervention::count());
+    }
+
+    public function test_lost_acknowledgement_replays_same_attempt_preserving_later_edits(): void
+    {
+        [$tech, $p, $i] = $this->fixture();
+        $this->actingAs($tech)->withSession(['mobile.owner' => $tech->id, 'mobile.token' => Crypt::encryptString('token')]);
+        config(['mobile.enabled' => true, 'mobile.server_url' => 'https://kardex.example']);
+        $i->asset->update(['remote_id' => 8]);
+        $i->update(['remote_id' => 4]);
+        DeviceProfile::queue($i, false);
+        $first = $i->pending_uuid;
+        $answer = ['uuid' => $first, 'intervention_id' => 4, 'asset_id' => 8, 'number' => 1, 'asset_number' => 1,
+            'status' => 'borrador', 'version' => 2, 'photos' => [], 'conflict' => false];
+        $attempts = 0;
+        Http::fake(function ($request) use (&$attempts, $answer, $first) {
+            $this->assertSame($first, $request['uuid']);
+            if (++$attempts === 1) {
+                throw new ConnectionException('offline');
+            }
+
+            return Http::response($answer);
+        });
+        try {
+            app(Outbox::class)->send($i);
+            $this->fail('Expected connection error');
+        } catch (ConnectionException) {
+            $this->assertSame($first, $i->fresh()->pending_uuid);
+        }
+        $i->update(['conclusions' => 'Segunda edición']);
+        DeviceProfile::queue($i, true);
+        app(Outbox::class)->send($i);
+        $this->assertSame($i->pending_uuid, $i->fresh()->pending_uuid);
+        $this->assertSame('Segunda edición', $i->fresh()->conclusions);
+        $this->assertSame('Pendiente de envío', $i->fresh()->status_label);
+        $this->assertSame(2, $i->fresh()->version);
+    }
+
+    public function test_seven_day_cutoff_permissions_and_cleanup_leave_pending_photos_intact(): void
+    {
+        Storage::fake('local');
+        [$tech, $p, $i] = $this->fixture();
+        $this->actingAs($tech)->withSession(['mobile.owner' => $tech->id]);
+        config(['mobile.enabled' => true]);
+        DB::table('device_state')->insert(['user_id' => $tech->id, 'verified_at' => now()->subDays(5)]);
+        $this->assertTrue(DeviceProfile::state()['warning']);
+        $this->assertTrue(DeviceProfile::canEdit($i));
+        $this->assertSame('Provisional', $i->number_label);
+        $this->assertSame('Provisional', $i->asset->kardex_code);
+        $i->update(['created_by' => $this->person()->id]);
+        $this->assertFalse(DeviceProfile::canEdit($i));
+        $i->update(['reserved_by' => $tech->id]);
+        $this->assertTrue(DeviceProfile::canEdit($i));
+        $this->travel(2)->days();
+        $this->assertFalse(DeviceProfile::canEdit($i));
+        foreach ([1, 2, 3] as $id) {
+            Storage::disk('local')->put("photo-$id.jpg", 'stored');
+            Photo::withoutEvents(fn () => $i->activities->first()->photos()->create(['uploaded_by' => $tech->id, 'path' => "photo-$id.jpg",
+                'remote_id' => $id === 1 ? null : $id, 'synced_at' => $id === 3 ? now() : now()->subMonths(4)]));
+        }
+        $this->assertSame(1, DevicePhotos::clean());
+        Storage::disk('local')->assertExists(['photo-1.jpg', 'photo-3.jpg'])->assertMissing('photo-2.jpg');
+    }
+
+    public function test_native_livewire_saves_and_queues_review_without_connectivity(): void
+    {
+        Storage::fake('local');
+        [$tech, $p, $original, $h] = $this->fixture();
+        $snapshot = $this->postJson('/api/mobile/replica', ['pending' => []], $h)->assertOk()->json();
+        auth()->forgetUser();
+        $state = Str::random(64);
+        config(['mobile.enabled' => true, 'mobile.server_url' => 'https://kardex.example']);
+        $online = true;
+        Http::fake(function ($request) use (&$online, $snapshot, $tech) {
+            if (! $online) {
+                throw new ConnectionException('offline');
+            }
+
+            return Http::response(str_ends_with($request->url(), '/handoff') ?
+                ['token' => 'secret', 'user' => $tech->only('id', 'name', 'role')] : $snapshot);
+        });
+        $this->withSession(['mobile.app_state' => $state])->get('/mobile/handoff?state='.$state.'&code='.Str::random(64))->assertRedirect('/');
+        $online = false;
+        $this->postJson('/device/sync')->assertOk()->assertJsonPath('online', false)->assertJsonPath('expired', false);
+        $db = DB::connection('profile_'.$tech->id);
+        // Livewire::test bypasses web middleware; explicitly select the device connection.
+        DB::setDefaultConnection('profile_'.$tech->id);
+        $project = Project::on('profile_'.$tech->id)->findOrFail($p->id);
+        $bucket = $original->asset->template_id.'_preventivo';
+        Livewire::test(ProjectWorkspace::class, ['project' => $project])
+            ->call('open', 'asset')->set('technical.0', 'Marca nueva')
+            ->set('form.conclusions', 'OK')->set("activityData.$bucket.0.result", 'realizado')
+            ->call('addLine', 'measurements')->set('form.measurements.0.name', 'Voltaje')->set('form.measurements.0.value', '24')
+            ->call('saveCurrentMaintenance', true)->assertHasNoErrors()->assertSee('Pendiente de envío')->assertSee('Provisional');
+        $this->assertSame(1, $db->table('interventions')->whereNotNull('pending_uuid')->count());
+        $this->assertSame(1, Intervention::on('sqlite')->count());
+        $this->postJson('/device/sync')->assertJsonPath('pending', 1);
+        $this->get('/intervenciones/2/imprimir')->assertOk()->assertHeader('content-type', 'application/pdf');
+        Livewire::test(ProjectWorkspace::class, ['project' => $project])->call('openRecord', 1)
+            ->set('technical.0', 'Prohibido')->call('saveCurrentMaintenance')->assertHasErrors('technical');
+        $this->travel(7)->days();
+        $this->postJson('/device/sync')->assertJsonPath('expired', true)->assertJsonPath('pending', 1);
+        Livewire::test(ProjectWorkspace::class, ['project' => $project])->call('openRecord', 1)->assertSet('modal', 'view');
+        DB::setDefaultConnection('sqlite');
+    }
+
+    public function test_migration_precedes_new_work_and_disabled_profile_is_erased_only_on_authenticated_response(): void
+    {
+        Storage::fake('local');
+        [$tech, $p, $i, $h] = $this->fixture();
+        $snapshot = $this->postJson('/api/mobile/replica', ['pending' => []], $h)->assertOk()->json();
+        auth()->forgetUser();
+        $draft = MobileDraft::create(['id' => (string) Str::uuid(), 'owner_id' => $tech->id, 'payload' => ['project_id' => $p->id], 'photos' => []]);
+        config(['mobile.enabled' => true, 'mobile.server_url' => 'https://kardex.example']);
+        $mode = 'offline';
+        Http::fake(function ($request) use (&$mode, $snapshot, $tech, $draft) {
+            if ($mode === 'offline') {
+                throw new ConnectionException('offline');
+            }
+            if ($mode === 'purge') {
+                return Http::response(['purge' => true, 'user_id' => $tech->id], 403);
+            }
+            if (str_ends_with($request->url(), '/drafts')) {
+                return Http::response(['intervention_id' => 101, 'uuid' => $draft->id]);
+            }
+            if (str_ends_with($request->url(), '/complete')) {
+                return Http::response(['intervention_id' => 101, 'complete' => true]);
+            }
+
+            return Http::response($snapshot);
+        });
+        $this->withSession(['mobile.owner' => $tech->id, 'mobile.user' => $tech->only('id', 'name', 'role'),
+            'mobile.token' => Crypt::encryptString('old-token')])->get('/mobile')->assertRedirect('/');
+        $this->assertSame('local', $draft->fresh()->sync_status);
+        $mode = 'online';
+        $this->postJson('/device/sync')->assertOk()->assertJsonPath('pending', 0)->assertJsonPath('online', true);
+        $this->assertSame('synced', $draft->fresh()->sync_status);
+        $db = DB::connection('profile_'.$tech->id);
+        $this->assertSame(1, $db->table('projects')->count());
+        $mode = 'purge';
+        $this->postJson('/device/sync')->assertJsonPath('purged', true)->assertSessionMissing('mobile.owner');
+        $this->assertSame(0, $db->table('projects')->count());
+        $this->assertSame(0, $db->table('users')->count());
+        $this->assertDatabaseCount('mobile_drafts', 0);
+    }
+
+    public function test_only_opened_records_download_images_and_the_local_pdf_uses_them(): void
+    {
+        Storage::fake('local');
+        [$tech, $p, $i, $h] = $this->fixture();
+        $image = UploadedFile::fake()->image('photo.jpg');
+        $bytes = file_get_contents($image->getRealPath());
+        Photo::withoutEvents(fn () => $i->activities->first()->photos()->create(['path' => 'private/server.jpg', 'uploaded_by' => $tech->id]));
+        $snapshot = $this->postJson('/api/mobile/replica', ['pending' => []], $h)->assertOk()->json();
+        $this->assertStringNotContainsString('private/server.jpg', json_encode($snapshot));
+        auth()->forgetUser();
+        config(['mobile.enabled' => true, 'mobile.server_url' => 'https://kardex.example']);
+        Http::fake(['*/replica' => Http::response($snapshot), '*/photos/1' => Http::response($bytes),
+            '*/reserve' => Http::response(['editor' => $tech->only('id', 'name', 'role'), 'reserved_by' => $tech->id, 'version' => 1])]);
+        $this->withSession(['mobile.owner' => $tech->id, 'mobile.user' => $tech->only('id', 'name', 'role'),
+            'mobile.token' => Crypt::encryptString('token')])->get('/mobile')->assertRedirect('/');
+        $this->get('/proyectos/'.$p->id)->assertOk();
+        Http::assertNotSent(fn ($r) => str_contains($r->url(), '/photos/'));
+        $this->withoutExceptionHandling();
+        $this->assertSame(1, Intervention::on('profile_'.$tech->id)->count());
+        $this->get('/intervenciones/1')->assertOk();
+        $path = 'replica/'.$tech->id.'/1.img';
+        Storage::disk('local')->assertExists([$path, $path.'.thumb.jpg']);
+        $record = Intervention::on('profile_'.$tech->id)->firstOrFail();
+        $data = app(KardexPdf::class)->data($record);
+        $this->assertStringStartsWith('data:image/jpeg;base64,', $data['photos'][0]['source']);
+        $this->getJson('/intervenciones/1/imprimir')->assertOk()->assertJsonStructure(['pdf']);
+    }
+}

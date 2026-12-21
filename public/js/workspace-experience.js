@@ -139,7 +139,6 @@
     }
     function scan() {
         initForm();
-        restoreMobilePosition();
         document.querySelectorAll('[data-recovery-scope]').forEach(root => {
             const found = recoveries(root.dataset.recoveryScope).find(r => !(active?.dirty && r.key === active.key));
             let banner = root.querySelector('[data-recovery-banner]');
@@ -232,31 +231,13 @@
             capture();
         }, true);
     }
-    let mobileScreen = null;
-    function mobilePositionKey() {
-        const root=document.querySelector('[data-mobile-workspace]'),wire=wireOf(root);
-        if(!wire) return null;
-        return 'kardex:mobile-position:'+user+':'+JSON.stringify(['page','summarySection','summaryState','projectId','editing','from','to','appliedSummaryProject'].map(key=>wire.$get(key)));
-    }
-    function restoreMobilePosition() {
-        const key=mobilePositionKey();
-        if(!key || key===mobileScreen) return;
-        mobileScreen=key;
-        const position=safeRead(sessionStorage,key);
-        if(position) requestAnimationFrame(()=>restoreScroll(position));
-    }
-    document.addEventListener('click',event=>{
-        const action=event.target.closest('[wire\\:click],[wire\\:click\\.prevent]');
-        if(!action)return;
-        const key=mobilePositionKey();if(key)put(sessionStorage,key,scrollSnapshot());
-    },true);
     function scrollSnapshot() {
-        return {window:scrollY, lists:[...document.querySelectorAll('.table-card,.offline-scroll-list,.admin-records')].map(el=>el.scrollTop)};
+        return {window:scrollY, lists:[...document.querySelectorAll('.table-card,.admin-records')].map(el=>el.scrollTop)};
     }
     function restoreScroll(position) {
         if (!position) return;
         scrollTo(0,position.window || 0);
-        document.querySelectorAll('.table-card,.offline-scroll-list,.admin-records').forEach((el,i)=>{el.scrollTop=position.lists?.[i] || 0;});
+        document.querySelectorAll('.table-card,.admin-records').forEach((el,i)=>{el.scrollTop=position.lists?.[i] || 0;});
     }
     const listKey = `kardex:list:${user}:${location.pathname}`;
     function saveList() {
@@ -284,16 +265,25 @@
     const network = document.createElement('button'); network.type = 'button'; network.className = 'workspace-network text-button'; network.setAttribute('aria-label','Actualizar datos y comprobar conexión'); network.textContent = 'Comprobando conexión…';
     const sidebar = document.querySelector('.sidebar'); if (sidebar) sidebar.insertBefore(network,sidebar.querySelector('.account'));
     let healthy = null;
+    function adminConnection(connected) {
+        if (!document.body.hasAttribute('data-admin-online')) return;
+        document.body.classList.toggle('requires-connection', !connected);
+        const main = document.querySelector('main');
+        if (main) main.inert = !connected;
+        const nav = document.querySelector('.sidebar nav');
+        if (nav) nav.inert = !connected;
+        if (!connected) network.textContent = 'Requiere conexión';
+    }
     async function checkNetwork() {
         if (document.hidden) return false;
-        if (document.querySelector('[data-mobile-workspace]')) {
-            const root = document.querySelector('[data-mobile-workspace]'), wire = wireOf(root);
-            try { await wire.$call('checkConnection'); healthy = wire.$get('serverAvailable') === true; } catch { healthy = false; }
+        if (window.kardexSync) {
+            healthy = await window.kardexSync();
         } else {
             const controller = new AbortController(), timeout = setTimeout(()=>controller.abort(),4000);
             try { const response = await fetch('/api/mobile/health', {cache:'no-store',signal:controller.signal,headers:{Accept:'application/json'}}); const data = await response.json(); healthy = response.ok && data.service === 'kardex'; } catch { healthy = false; } finally { clearTimeout(timeout); }
         }
         network.textContent = healthy ? `Conectado · Actualizado ${refreshedAt} · Actualizar` : 'Sin conexión · Reintentar';
+        adminConnection(healthy);
         return healthy;
     }
     async function refresh() {
@@ -304,9 +294,7 @@
         if (pulled) { showPull(96); pull.classList.add('is-loading'); pull.setAttribute('aria-label','Actualizando'); }
         else notice('Actualizando…');
         try {
-            const local = document.querySelector('[data-mobile-workspace]');
-            if (local) { await wireOf(local).$call('refreshWorkspace'); }
-            else {
+            {
                 if (!await checkNetwork()) { notice('Sin conexión. Conservamos los datos en pantalla.'); return; }
                 const components = [...document.querySelectorAll('[wire\\:id]')].filter(el=>!el.parentElement.closest('[wire\\:id]'));
                 if (components.length) { for (const el of components) await wireOf(el).$refresh(); refreshedAt=new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});network.textContent=`Conectado · Actualizado ${refreshedAt} · Actualizar`;notice('Datos actualizados.'); }
@@ -317,10 +305,13 @@
         finally { busy = false; hidePull(); }
     }
     api.refresh = refresh; api.capture = capture;
+    api.forget = () => { active = null; uploading = 0; document.querySelectorAll('form').forEach(form => dirtyForms.delete(form)); };
     network.onclick = refresh;
-    window.addEventListener('offline', () => { healthy=false;network.textContent='Sin conexión · Reintentar';notice('Sin conexión. Tus cambios permanecen en pantalla.'); });
-    window.addEventListener('online', () => { checkNetwork(); });
-    setTimeout(checkNetwork,2500); setInterval(checkNetwork,60000);
+    window.addEventListener('offline', () => { if(window.kardexSync)return; healthy=false;network.textContent='Sin conexión · Reintentar';adminConnection(false);notice('Sin conexión. Tus cambios permanecen en pantalla.'); });
+    if (!window.kardexSync) {
+        window.addEventListener('online', () => { checkNetwork(); });
+        setTimeout(checkNetwork,2500); setInterval(checkNetwork,60000);
+    } else network.remove();
     try { if(sessionStorage.getItem('kardex:refreshed')) {sessionStorage.removeItem('kardex:refreshed');notice('Datos actualizados.');} } catch {}
     const pull = document.createElement('div'); pull.className='workspace-pull';pull.hidden=true;pull.setAttribute('role','status');pull.setAttribute('aria-label','Desliza para actualizar');
     pull.innerHTML='<span class="workspace-pull-ring" aria-hidden="true"></span><span class="workspace-pull-letter" aria-hidden="true">K</span>';document.body.append(pull);

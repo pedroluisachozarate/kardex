@@ -14,6 +14,10 @@ class ProjectEquipment extends Model
 
     public function getKardexCodeAttribute(): string
     {
+        if (config('mobile.enabled') && ! $this->remote_id) {
+            return 'Provisional';
+        }
+
         return $this->project->code.'-'.sprintf('%03d', $this->number);
     }
 

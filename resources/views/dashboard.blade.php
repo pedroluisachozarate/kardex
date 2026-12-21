@@ -68,7 +68,7 @@
 </div>
 <div class="card dashboard-list">
 @forelse($interventions as $i)
-<a class="dashboard-maintenance-row" href="{{ route('interventions.show',['intervention'=>$i,'return_to'=>route('dashboard',[...$filters,'view'=>$section,'state'=>request('state'),'page'=>request('page')],false)]) }}"><div class="dashboard-row-title"><strong>{{ $i->asset->kardex_code }} / {{ sprintf('%03d',$i->number) }} <span class="dashboard-equipment-name">· {{ $i->asset->equipment->name }}</span></strong><small>{{ $i->asset->project->name }} · {{ $i->date->format('d/m/Y') }}</small></div><span class="badge {{ $i->status }}">{{ $i->status_label }}</span><span class="dashboard-row-arrow" aria-hidden="true">›</span></a>
+<a class="dashboard-maintenance-row" href="{{ route('interventions.show',['intervention'=>$i,'return_to'=>route('dashboard',[...$filters,'view'=>$section,'state'=>request('state'),'page'=>request('page')],false)]) }}"><div class="dashboard-row-title"><strong>{{ $i->asset->kardex_code }} / {{ $i->number_label }} <span class="dashboard-equipment-name">· {{ $i->asset->equipment->name }}</span></strong><small>{{ $i->asset->project->name }} · {{ $i->date->format('d/m/Y') }}</small></div><span class="badge {{ $i->status }}">{{ $i->status_label }}</span><span class="dashboard-row-arrow" aria-hidden="true">›</span></a>
 @empty<div class="dashboard-list-empty">{{ $section==='overview' ? 'No hay Kardex que requieran atención en este período.' : 'No hay mantenimientos para estos filtros.' }}</div>@endforelse
 </div>
 @if($maintenancePagination)@include('partials.dashboard-pagination',['pagination'=>$maintenancePagination])@endif

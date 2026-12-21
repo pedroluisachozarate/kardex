@@ -114,6 +114,31 @@ class KardexAttachments(private val activity: ComponentActivity) {
             toast("No se pudo abrir la cámara o el selector de archivos.")
         }
     }
+    fun openLocalPdf(encoded: String) {
+        if (encoded == "clear-cache") {
+            for (name in listOf("kardex-pdf", "kardex-camera")) {
+                File(activity.cacheDir, name).listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+            }
+            return
+        }
+        Thread {
+            try {
+                val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                require(bytes.size > 5 && String(bytes, 0, 5, Charsets.US_ASCII) == "%PDF-")
+                val directory = File(activity.cacheDir, "kardex-pdf").apply { mkdirs() }
+                val file = File.createTempFile("Kardex-", ".pdf", directory)
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+                activity.runOnUiThread {
+                    try {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    } catch (_: ActivityNotFoundException) { toast("Instala un lector de PDF para imprimir.") }
+                }
+            } catch (_: Exception) { activity.runOnUiThread { toast("No se pudo abrir el PDF local.") } }
+        }.start()
+    }
+
     fun download(url: String, userAgent: String?, disposition: String?, mime: String?) {
         try {
             val filename = "Kardex-${System.currentTimeMillis()}.pdf"

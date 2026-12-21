@@ -12,8 +12,25 @@ class Intervention extends Model
 
     protected $casts = ['snapshot' => 'array', 'measurements' => 'array', 'parts' => 'array', 'date' => 'date', 'finalized_at' => 'datetime'];
 
+    public function editor()
+    {
+        return $this->belongsTo(User::class, 'reserved_by');
+    }
+
+    public function getNumberLabelAttribute(): string
+    {
+        return config('mobile.enabled') && ! $this->remote_id ? 'Provisional' : sprintf('%03d', $this->number);
+    }
+
     public function getStatusLabelAttribute(): string
     {
+        if ($this->has_conflict) {
+            return 'Conflicto – revisar';
+        }
+        if ($this->pending_review) {
+            return 'Pendiente de envío';
+        }
+
         return ['borrador' => 'Borrador', 'revision' => 'En revisión', 'observado' => 'Observado', 'finalizado' => 'Finalizado'][$this->status] ?? ucfirst($this->status);
     }
 

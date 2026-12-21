@@ -10,6 +10,13 @@ class EnsureAccountReady
 {
     public function handle(Request $request, Closure $next)
     {
+        if (config('mobile.enabled')) {
+            abort_unless($request->user()->id === session('mobile.owner') && session('mobile.token')
+                && $request->user()->role !== 'admin', 403);
+            if (! $request->isMethod('GET')) {
+                abort_unless($request->routeIs('device.*', 'password.update', 'logout', 'projects.photo-upload', 'interventions.transition', 'interventions.unlock'), 403);
+            }
+        }
         if (! $request->user()->active) {
             Auth::logout();
             $request->session()->invalidate();

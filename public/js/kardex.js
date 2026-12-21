@@ -68,26 +68,6 @@ async function prepareActivityPhoto(file) {
     }
 }
 
-window.kardexPrepareLocalPhotos = async function(input, wire, property, remaining) {
-    const files = Array.from(input.files || []);
-    if (!files.length) return;
-    const emit = (name, detail = {}) => input.dispatchEvent(new CustomEvent(`livewire-upload-${name}`, {bubbles: true, detail}));
-    emit('start');
-    try {
-        if (files.length > remaining) throw new Error('Puedes agregar hasta 10 fotos por actividad.');
-        const prepared = [];
-        for (const file of files) prepared.push(await prepareActivityPhoto(file));
-        await new Promise((resolve, reject) => wire.uploadMultiple(property, prepared, resolve,
-            () => reject(new Error('No se pudieron adjuntar las fotos al borrador.')), undefined,
-            () => reject(new Error('Carga cancelada.'))));
-        emit('finish');
-    } catch (error) {
-        emit('error', {message: error.message});
-    } finally {
-        input.value = '';
-    }
-};
-
 // JSON photo transport uses the same request format as Livewire in Android.
 const activityPhotoRequests = new WeakMap();
 window.kardexCancelPhotoUpload = input => activityPhotoRequests.get(input)?.abort();

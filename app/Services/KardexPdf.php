@@ -32,7 +32,7 @@ class KardexPdf
             foreach ($activity['photos'] ?? [] as $photo) {
 
                 $source = null;
-                $photo['path'] = isset($photo['id']) ? (Photo::find($photo['id'])?->path ?? $photo['path']) : $photo['path'];
+                $photo['path'] = isset($photo['id']) ? (Photo::on($i->getConnectionName())->find($photo['id'])?->path ?? $photo['path']) : $photo['path'];
 
                 if (Storage::disk('local')->exists($photo['path'])) {
 

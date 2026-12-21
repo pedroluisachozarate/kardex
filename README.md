@@ -29,20 +29,70 @@ php artisan test
 
 Las credenciales, bases de datos locales, fotos, copias de seguridad y dependencias instaladas no se incluyen en el repositorio.
 
-## Aplicación Android
+## Una misma interfaz en Android y PC
 
-La aplicación abre el sistema completo del servidor dentro de Android y conserva las funciones y permisos de cada usuario. El servidor debe estar encendido y accesible; la prueba por Wi-Fi usa `http://192.168.10.2:8002`. Para distribución se debe configurar un dominio HTTPS.
+La primera vez se necesita conexión para iniciar sesión. El dispositivo recupera los proyectos asignados y sus fichas, intervenciones, actividades e historial. La aplicación guarda los cambios en una base SQLite privada por usuario. Al abrirla, volver al primer plano, guardar o recuperar la red, intenta sincronizar y reintenta los envíos que siguen pendientes. No se necesita una descarga manual. Mientras la app está cerrada, la cola se conserva hasta volver a abrirla.
 
-Para trabajar sin conexión, el técnico inicia sesión y selecciona **Descargar mis proyectos** en el menú. Se descargan los proyectos asignados, plantillas y datos de los equipos; las fotos existentes no se descargan. En **Borradores del celular** puede registrar equipos o mantenimientos y adjuntar fotos. **Sincronizar** envía los borradores y evidencias al servidor sin duplicarlos al reintentar. La revisión, administración y consulta de fotos del servidor requieren conexión. Los archivos locales se conservan si falla una descarga o sincronización.
+- El técnico puede crear equipos e intervenciones, editar sus propios borradores o los reservados a su nombre, agregar fotos, mediciones y repuestos, generar PDF y dejar envíos a revisión en cola. Guarda el formulario antes de cerrarlo. Los códigos provisionales se reemplazan por los asignados por el servidor.
+- Al abrir un borrador en línea el servidor reserva la edición para ese técnico. La sincronización o el envío a revisión libera la reserva. Un supervisor puede liberarla y comparar las versiones marcadas como **Conflicto – revisar**. La copia del dispositivo se conserva en el servidor junto a la versión vigente.
+- Solo se descargan las imágenes optimizadas y sus miniaturas al abrir la intervención, la galería o el PDF con conexión. Para imprimir con todas las fotos sin red, abre antes la intervención y deja que termine la descarga. **Liberar espacio** elimina del dispositivo las fotos sincronizadas de más de tres meses. Al abrir de nuevo la intervención con red se vuelven a descargar.
+- Sin conexión, supervisor y consulta tienen acceso de lectura. Administración requiere conexión. Tras cinco días sin verificar la cuenta aparece un aviso. A los siete días solo se puede consultar hasta volver a verificarla.
+- Al desactivar una cuenta o retirar un proyecto, el servidor registra los cambios pendientes de descarte. El dispositivo elimina los datos afectados cuando recibe la confirmación. La primera sincronización de una actualización también procesa los borradores del formato anterior. Si no hay red, se conservan.
 
-Instala las actualizaciones del APK sobre la aplicación existente: desinstalarla elimina sus datos locales. La aplicación de prueba requiere Android 13 o superior.
+## Despliegue del servidor
 
-La compilación está aislada en `native-build`, excluida de Git. `scripts/prepare-native.ps1` recibe las rutas de PHP 8.4 y Composer y la URL del servidor; únicamente para pruebas autorizadas con una IP privada HTTP se agrega `-LocalNetwork`. No copia la configuración, base de datos, fotos ni respaldos del servidor. `scripts/configure-native.ps1` aplica la navegación al servidor, el cambio a trabajo local, la cámara, archivos y descargas PDF; `scripts/run-native.ps1` configura las herramientas y compila Android. Requiere Java 17, Android SDK/NDK y 7-Zip. El script `refresh-native-bundle.php` es exclusivo para actualizar los archivos que enumera después de una compilación completa; cambios de dependencias o clases nuevas requieren compilar el paquete completo de nuevo.
+Actualiza primero el servidor central. Mantén `KARDEX_MOBILE_ENABLED=false`, usa HTTPS y respalda la base de datos y las evidencias antes de migrar. Si la PC utiliza otro origen local, ajusta `KARDEX_DESKTOP_ORIGIN` en el servidor. El predeterminado es `http://127.0.0.1:8003`.
 
-## Módulos descargados en la PC
+Una vez publicada esta revisión en la rama de despliegue, para la instalación de Hostinger con carpeta pública independiente se usan estos comandos.
 
-Con `KARDEX_DESKTOP_ORIGIN` configurado en el servidor, los técnicos también ven **Descargar mis proyectos** y **Borradores del celular** en el menú de la web. `scripts/serve-desktop.ps1` ejecuta los mismos componentes, vistas y servicios de Android con PHP 8.4 y las dependencias de `native-build`, sin generar una APK. No hay una interfaz alternativa para el navegador.
+```bash
+cd ~/domains/sistemakardex.com/kardex &&
+git pull --ff-only origin main &&
+composer dump-autoload --optimize --no-dev &&
+php artisan migrate --force &&
+cp public/css/kardex-editor.css public/css/native-shell.css ../public_html/css/ &&
+cp public/js/kardex.js public/js/workspace-experience.js public/js/device-sync.js ../public_html/js/ &&
+php artisan route:clear &&
+php artisan view:clear
+```
 
-La descarga utiliza la sesión web existente y una confirmación de un solo uso vinculada a la sesión del dispositivo. El marco de conexión solo intercambia el identificador aleatorio de esa sesión con el servidor configurado; no transmite credenciales ni tokens a la página padre. La APK conserva su destino local `http://127.0.0.1`; la PC usa exclusivamente el origen configurado. El servidor central mantiene `KARDEX_MOBILE_ENABLED=false`.
+No copies la base de desarrollo ni el archivo `.env` al directorio público.
 
-Para esta instalación el servidor central usa el puerto 8002 y los módulos de la PC el 8003. El proceso de la PC tiene una cookie distinta y guarda sus datos en `tmp/desktop-mobile/database.sqlite`; debe permanecer encendido para usar esos módulos desde el navegador. Los borradores locales de un celular siguen en ese celular; al sincronizar se registran en el servidor. Borrar o reemplazar la base de la PC elimina su copia local, por eso el script la conserva al reiniciar.
+## Android
+
+Instala la actualización sobre la aplicación existente con el mismo identificador, la misma firma y un código de versión superior. Desinstalar o borrar el almacenamiento elimina los borradores pendientes. Conserva la configuración y el almacenamiento del dispositivo. Si cambias de firma, sincroniza los borradores con la instalación anterior antes de reemplazarla.
+
+El entorno aislado `native-build` requiere PHP 8.4, Composer, Java 17, Android SDK/NDK y 7-Zip. Para una instalación nueva utiliza `scripts/prepare-native.ps1` con las rutas de PHP, Composer y la URL HTTPS del servidor. Usa `-LocalNetwork` únicamente en una red privada de pruebas. `scripts/configure-native.ps1` integra la cámara, archivos y PDF en Android. Tras una compilación completa, `scripts/refresh-native-bundle.php` actualiza los archivos de la aplicación y las migraciones dentro del paquete. Vuelve a generar el paquete completo si cambian las dependencias.
+
+### Compilación de producción y firma en Windows
+
+Prepara previamente el entorno de Android indicado arriba y configura `KARDEX_SERVER_URL=https://sistemakardex.com`. Usa un código de versión superior al distribuido. Desde PowerShell en la raíz del proyecto ejecuta el siguiente ejemplo para v13.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release-android.ps1 -Version 13
+```
+
+El script actualiza el paquete de Laravel, aplica la configuración Android, genera `assembleRelease`, firma con `apksigner` y comprueba la huella SHA-256 de la v12. El resultado queda en `output/android`. El script `run-native.ps1` sirve para el equipo de desarrollo. No se necesita en el teléfono de un técnico. El modo `-LocalNetwork` se reserva para un entorno separado de pruebas.
+
+La firma de esta instalación usa `%LOCALAPPDATA%\Kardex\Firma\kardex.p12`, alias `kardex`, y `password.dpapi` protegido por la cuenta de Windows. La copia de `RespaldoFirma` está en el mismo equipo. Guarda además el keystore en una bóveda empresarial externa y la contraseña en un gestor autorizado independiente. Comprueba la restauración antes de cambiar de equipo. El archivo DPAPI por sí solo no permite recuperar la contraseña desde otra PC. No incluyas estos archivos en Git ni en la APK.
+
+### Controles antes de distribuir
+
+1. Verifica el certificado de firma contra la versión instalada y confirma la titularidad de la clave. Revisa con `aapt dump permissions` y `aapt dump xmltree archivo.apk AndroidManifest.xml` los permisos, los componentes exportados, el bloqueo de copias y del tráfico HTTP. La cámara se abre mediante la aplicación de cámara del sistema y un URI temporal de FileProvider.
+2. Android conserva los archivos internos en almacenamiento privado protegido por las credenciales del dispositivo. La sesión y el token se cifran con Laravel y la clave de NativePHP está protegida por Android Keystore. SQLite y las fotos no tienen una segunda capa de cifrado propia. No se ha integrado SQLCipher.
+3. Actualiza primero el servidor. En un teléfono de pruebas con bloqueo de pantalla y las aplicaciones bancarias utilizadas por los técnicos, instala sobre la versión anterior desde Google Play interno o mediante un enlace HTTPS controlado. Mantén desactivadas las opciones de desarrollador y la depuración USB.
+4. Comprueba inicio, cámara, PDF, funcionamiento sin señal y sincronización. Abre las aplicaciones bancarias antes y después de instalar, también tras reiniciar. Anota modelo, Android, versiones, firma y resultado sin registrar datos bancarios. Si aparece una alerta, suspende la distribución y consulta al banco o al proveedor de seguridad. No desactives las protecciones del teléfono.
+
+## PC
+
+Con las herramientas portables en `tmp/native-tools` y las dependencias de `native-build`, inicia el módulo de PC desde la raíz del proyecto.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\serve-desktop.ps1
+```
+
+Abre [Kardex para PC](http://127.0.0.1:8003/mobile) y mantén el proceso activo. La URL central se toma de `KARDEX_SERVER_URL` en el entorno de la aplicación. Para probar con el servidor local del puerto 8000, agrega `-LocalServer` al comando anterior. La PC usa `tmp/desktop-mobile` para el entorno normal y `tmp/desktop-local-8000` para las pruebas locales. Conserva ambas carpetas, incluso al limpiar otras herramientas temporales.
+
+## Verificación sin conexión
+
+`php vendor/bin/phpunit --filter OfflineFirstTest` comprueba reservas, conflictos, permisos, reintentos, migración, fotos y revocaciones. `node tests/offline-smoke.cjs` requiere Playwright, Edge y PHP con GD. Arranca dos servidores de prueba en puertos locales, corta la conexión durante la edición y verifica el envío después de recuperarla.

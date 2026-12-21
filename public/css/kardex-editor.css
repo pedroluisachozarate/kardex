@@ -481,3 +481,8 @@ media(max-width:760px){.activity-thumbnails{grid-template-columns:repeat(3,minma
     .dashboard-workspace .dashboard-stats .stat{padding-block:8px;min-height:68px}
     .dashboard-workspace .dashboard-stats .stat>span{min-height:21px}
 }
+.maintenance-lines{margin:12px 0}
+.maintenance-lines>summary{cursor:pointer;font-weight:600;color:var(--ink,#193349)}
+.maintenance-lines[open]>summary,.maintenance-lines .sheet-inputs{margin-bottom:8px}
+.requires-connection main :is(button,.button,a,input,textarea,select),.requires-connection .sidebar nav{filter:grayscale(1);opacity:.55}
+.requires-connection::before{content:"Requiere conexión";display:block;position:fixed;inset:0 0 auto;background:#475569;color:white;text-align:center;padding:8px;z-index:99999}

@@ -51,6 +51,8 @@ class KardexController extends Controller
         $this->access($i->asset->project, true);
 
         abort_unless(in_array($i->status, ['borrador', 'observado']), 409, 'Solo se puede editar un borrador.');
+        abort_if($i->reserved_by && $i->reserved_by !== auth()->id(), 409, 'En edición por '.$i->editor?->name);
+        abort_unless($i->mobile_sync_complete, 409);
 
     }
 
@@ -163,8 +165,8 @@ class KardexController extends Controller
             return $result;
         });
 
-        $maintenance = (clone $period)->select(['interventions.id', 'interventions.project_equipment_id', 'interventions.number', 'interventions.date', 'interventions.status', 'interventions.type', 'interventions.created_by'])
-            ->with(['asset:id,project_id,equipment_id,number', 'asset.equipment:id,name', 'asset.project:id,name,code']);
+        $maintenance = (clone $period)->select(['interventions.id', 'interventions.project_equipment_id', 'interventions.number', 'interventions.date', 'interventions.status', 'interventions.type', 'interventions.created_by', 'interventions.remote_id', 'interventions.pending_review', 'interventions.has_conflict'])
+            ->with(['asset:id,project_id,equipment_id,number,remote_id', 'asset.equipment:id,name', 'asset.project:id,name,code']);
         $maintenancePagination = null;
         if ($section === 'maintenance') {
             if (filled($data['state'] ?? null)) {
@@ -488,6 +490,7 @@ class KardexController extends Controller
             $i = Intervention::lockForUpdate()->findOrFail($intervention->id);
 
             $this->draft($i);
+            $i->update(['version' => $i->version + 1, 'reserved_by' => null]);
 
             $i->update([...collect($d)->only(['date', 'location_text', 'fault', 'diagnosis', 'observations', 'conclusions', 'recommendations', 'fiscal', 'agent'])->all(), 'measurements' => $measurements, 'parts' => $parts]);
 
@@ -511,6 +514,7 @@ class KardexController extends Controller
             $i = Intervention::lockForUpdate()->findOrFail($intervention->id);
 
             $this->draft($i);
+            $i->update(['version' => $i->version + 1, 'reserved_by' => null]);
 
             $i->activities()->create($d);
 
@@ -540,6 +544,7 @@ class KardexController extends Controller
             $i = Intervention::lockForUpdate()->findOrFail($activity->intervention_id);
 
             $this->draft($i);
+            $i->update(['version' => $i->version + 1, 'reserved_by' => null]);
 
             $activity->update([...$d, 'performed_by' => auth()->id()]);
 
@@ -567,6 +572,7 @@ class KardexController extends Controller
                 $i = Intervention::lockForUpdate()->findOrFail($activity->intervention_id);
 
                 $this->draft($i);
+                $i->update(['version' => $i->version + 1, 'reserved_by' => null]);
 
                 if ($activity->photos()->count() + count($r->file('photos')) > 10) {
                     throw ValidationException::withMessages(['photos' => 'Puedes agregar hasta 10 fotos por actividad.']);
@@ -604,9 +610,16 @@ class KardexController extends Controller
     public function gallery(Intervention $intervention)
     {
         $this->access($intervention->asset->project);
+        if (config('mobile.enabled')) {
+            try {
+                \App\Services\Device\DevicePhotos::cache($intervention);
+            } catch (\Illuminate\Http\Client\HttpClientException $e) {
+                // Show the cached subset if connectivity is lost.
+            }
+        }
         $intervention->load('activities.photos');
 
-        return response()->json($intervention->activities->flatMap(fn ($activity) => $activity->photos->map(fn ($photo) => [
+        return response()->json($intervention->activities->flatMap(fn ($activity) => $activity->photos->filter(fn ($photo) => ! config('mobile.enabled') || Storage::disk('local')->exists($photo->path))->map(fn ($photo) => [
             'url' => route('photos.optimized', $photo), 'thumbnail' => route('photos.thumbnail', $photo), 'caption' => $activity->name,
         ]))->values())->header('Cache-Control', 'private, no-store');
     }
@@ -642,6 +655,9 @@ class KardexController extends Controller
 
         $d = $r->validate(['status' => ['required', Rule::in(['borrador', 'revision', 'observado', 'finalizado'])], 'review_note' => 'nullable|string|max:5000']);
 
+        if (config('mobile.enabled')) {
+            return app(DeviceController::class)->action($intervention, 'transition', $d);
+        }
         DB::transaction(function () use ($intervention, $d) {
 
             $i = Intervention::lockForUpdate()->findOrFail($intervention->id);
@@ -649,6 +665,7 @@ class KardexController extends Controller
             $role = auth()->user()->role;
 
             $target = $d['status'];
+            abort_if($i->reserved_by && $i->reserved_by !== auth()->id(), 409, 'En edición por '.$i->editor?->name);
 
             $allowed = (in_array($i->status, ['borrador', 'observado']) && $target === 'revision' && $role === 'tecnico') || ($i->status === 'revision' && in_array($target, ['observado', 'finalizado']) && $role === 'supervisor') || ($i->status === 'finalizado' && $target === 'observado' && $role === 'supervisor');
 
@@ -672,7 +689,7 @@ class KardexController extends Controller
 
             }
 
-            $data = ['status' => $target, 'review_note' => $d['review_note'] ?? null];
+            $data = ['version' => $i->version + 1, 'reserved_by' => null, 'status' => $target, 'review_note' => $d['review_note'] ?? null];
 
             if ($i->status === 'finalizado' && $target === 'observado') {
                 $data['snapshot'] = null;
@@ -695,7 +712,7 @@ class KardexController extends Controller
 
         });
 
-        return back()->with('success', 'Estado actualizado.');
+        return $r->expectsJson() ? response()->json(['ok' => true]) : back()->with('success', 'Estado actualizado.');
 
     }
 
@@ -706,9 +723,21 @@ class KardexController extends Controller
 
         abort_if(auth()->user()->role === 'consulta' && $intervention->status !== 'finalizado', 403);
 
-        return app(KardexPdf::class)->render($intervention)
+        if (config('mobile.enabled')) {
+            try {
+                \App\Services\Device\DevicePhotos::cache($intervention);
+            } catch (\Illuminate\Http\Client\HttpClientException $e) {
+                // The PDF can still use previously downloaded photos.
+            }
+        }
+        $pdf = app(KardexPdf::class)->render($intervention);
+        if (config('mobile.enabled') && ! config('mobile.desktop_runtime') && request()->expectsJson()) {
+            return response()->json(['pdf' => base64_encode($pdf->output())]);
+        }
 
-            ->stream(sprintf('Kardex-%s-%s-%03d.pdf', $intervention->asset->kardex_code, $intervention->type, $intervention->number));
+        return $pdf
+
+            ->stream(sprintf('Kardex-%s-%s-%s.pdf', $intervention->asset->kardex_code, $intervention->type, $intervention->number_label));
 
     }
 }
