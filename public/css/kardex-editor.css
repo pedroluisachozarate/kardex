@@ -501,3 +501,9 @@ media(max-width:760px){.activity-thumbnails{grid-template-columns:repeat(3,minma
 .photo-upload-actions .photo-add-button:focus-within{outline:2px solid #059669;outline-offset:2px}
 .photo-upload-actions .photo-add-button:has(input:disabled){background:#f1f5f9;color:#64748b;border-color:#dbe4ee}
 .project-workspace .activity-thumbnails .pending-photo figcaption{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.project-workspace dialog[data-discard-kardex]{width:min(380px,calc(100vw - 32px));margin:auto;padding:20px;border:1px solid #dbe4ee;border-radius:16px;background:white;color:#172437;box-shadow:0 16px 48px #142d4130}
+[data-discard-kardex]::backdrop{background:#14253766}
+[data-discard-kardex] h3{font-size:18px;margin:0}
+[data-discard-kardex] p{margin:10px 0 18px;color:#516273;font-size:14px;line-height:1.5}
+[data-discard-kardex] > div{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+[data-discard-kardex] .button{white-space:normal;padding:8px;min-height:44px}

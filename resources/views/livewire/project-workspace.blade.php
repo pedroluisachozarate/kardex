@@ -112,13 +112,20 @@
 @else
 <form @if(in_array($modal,['asset','edit','intervention'])) data-recovery-form data-recovery-mode="{{ $modal }}" data-recovery-id="{{ $editing }}" @endif wire:submit="{{ ['type'=>'saveType','asset'=>'saveCurrentMaintenance','edit'=>'saveCurrentMaintenance','members'=>'saveMembers','intervention'=>'createIntervention'][$modal] }}" novalidate>
 @if(in_array($modal,['asset','edit','intervention']))
+    <dialog wire:ignore data-discard-kardex aria-labelledby="discard-kardex-title">
+        <h3 id="discard-kardex-title">¿Descartar los cambios?</h3>
+        <p>Se perderán los datos y las fotos que aún no guardaste. Los borradores guardados se conservarán.</p>
+        <div>
+            <button type="button" autofocus class="button secondary" data-keep-editing>Seguir editando</button>
+            <button type="button" class="button danger" data-confirm-discard>Descartar</button>
+        </div>
+    </dialog>
     @if(config('mobile.enabled') && $modal === 'edit')
         <p hidden wire:ignore data-reservation-hint class="workspace-recovery-status">Solo lectura. Vuelve a abrir el Kardex con conexión para reservarlo.</p>
     @endif
     <p wire:ignore data-recovery-status class="workspace-recovery-status" role="status"></p>
 @endif
 <div class="drawer-body" wire:key="project-drawer-{{ $modal }}-{{ $editing }}">
-@if($modal==='edit' && $message)<div hidden data-kardex-alert="success">{{ $message }}</div>@endif
 @if($errors->any() && $modal !== 'type')<div hidden data-kardex-alert="error">@foreach($errors->all() as $error)<div>{{ $error }}</div>@endforeach</div>@endif
 @if($modal==='type')
 @include('livewire.kardex-template-sheet')

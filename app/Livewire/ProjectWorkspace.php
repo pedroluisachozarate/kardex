@@ -227,10 +227,10 @@ class ProjectWorkspace extends Component
         $this->dispatch('kardex-notice', message: 'Texto recuperado. Revisa los datos y guarda el borrador.');
     }
 
-    public function closeModal(): void
+    public function closeModal(bool $discard = false): void
     {
-        if ($this->modal === 'edit' && $this->editorVersion !== null && $this->openingFingerprint === $this->editorFingerprint()
-            && ! collect($this->photoFiles)->flatten()->filter()->count() && ! collect($this->incomingPhotos)->flatten()->filter()->count()) {
+        if ($this->modal === 'edit' && $this->editorVersion !== null && ($discard || ($this->openingFingerprint === $this->editorFingerprint()
+            && ! collect($this->photoFiles)->flatten()->filter()->count() && ! collect($this->incomingPhotos)->flatten()->filter()->count()))) {
             $record = Intervention::whereHas('asset', fn ($q) => $q->where('project_id', $this->projectId))->find($this->interventionId);
             if ($record) {
                 RecordAccess::finish($record, $this->editorVersion);
@@ -238,7 +238,7 @@ class ProjectWorkspace extends Component
         }
         if ($this->returnTo && $this->modal !== '') {
             $this->redirect($this->returnTo);
-        } elseif ($this->modal === 'edit' || ($this->standaloneRecord && $this->modal !== '')) {
+        } elseif ($this->standaloneRecord && $this->modal !== '') {
             $this->redirectRoute('projects.show', ['project' => $this->projectId]);
         }
         $this->modal = '';
@@ -735,8 +735,7 @@ class ProjectWorkspace extends Component
             throw $exception;
         }
         $this->photoFiles = [];
-        $this->dispatch('kardex-saved');
-        $this->done($sendToReview ? (config('mobile.enabled') ? 'Pendiente de envío' : 'Kardex guardado y enviado a revisión.') : 'Equipo y Kardex guardados como borrador.', 'equipment');
+        $this->finishKardex($sendToReview);
     }
 
     public function createIntervention()
@@ -761,8 +760,7 @@ class ProjectWorkspace extends Component
             return $i;
         });
 
-        $this->dispatch('kardex-saved');
-        return redirect()->route('interventions.show', $i);
+        $this->finishKardex(false);
     }
 
     public function saveEditedIntervention(bool $sendToReview = false): void
@@ -888,19 +886,25 @@ class ProjectWorkspace extends Component
             Storage::disk('local')->delete($storedPhotos);
             throw $exception;
         }
-        if ($sendToReview) {
-            $this->dispatch('kardex-saved');
-            $this->modal = '';
-            $this->redirectRoute('interventions.show', ['intervention' => $this->interventionId]);
+        $this->finishKardex($sendToReview);
+    }
 
-            return;
-        }
-        // Refresh persisted photos without rebuilding the editor and its open activities.
+    private function finishKardex(bool $review): void
+    {
+        $message = $review ? (config('mobile.enabled') ? 'Pendiente de envío' : 'Enviado a revisión.') : 'Cambios guardados.';
+        $this->modal = '';
+        $this->section = 'equipment';
+        $this->message = '';
         $this->photoFiles = [];
         $this->incomingPhotos = [];
         $this->resetValidation();
-        $this->dispatch('kardex-saved');
-        $this->message = 'Cambios guardados.';
+        if ($this->standaloneRecord) {
+            session()->flash('success', $message);
+            $this->dispatch('kardex-saved');
+            $this->redirect($this->returnTo ?: route('projects.show', $this->projectId));
+        } else {
+            $this->dispatch('kardex-saved', message: $message);
+        }
     }
 
     public function addLine(string $group): void

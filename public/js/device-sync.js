@@ -44,7 +44,7 @@
         controls.forEach(el => toggle(el, !online || expired || !!el.closest('[data-readonly]')));
         document.querySelectorAll('[data-reservation-hint]').forEach(el => el.hidden = !el.closest('[data-readonly]'));
         document.querySelectorAll('[data-online-hint]').forEach(el => el.hidden = online || !el.closest('form')?.querySelector('[data-existing-technical]'));
-        document.querySelectorAll('[data-recovery-form] input,[data-recovery-form] textarea,[data-recovery-form] select,[data-recovery-form] button:not(.footer-cancel),[data-register-asset],.equipment-add-maintenance')
+        document.querySelectorAll('[data-recovery-form] input,[data-recovery-form] textarea,[data-recovery-form] select,[data-recovery-form] button:not(.footer-cancel,[data-keep-editing],[data-confirm-discard]),[data-register-asset],.equipment-add-maintenance')
             .forEach(el => { if (!el.closest('[data-existing-technical]') || el.hasAttribute('data-record-location')) toggle(el, expired || !!el.closest('[data-readonly]')); });
     }
     const offline = warning => {

@@ -198,10 +198,38 @@
         if (active?.form === form) { active.dirty = true; clearTimeout(timer); timer = setTimeout(capture, 500); }
     }, true);
     document.addEventListener('submit', event => { if (uploading && event.target.matches('[data-recovery-form]')) { event.preventDefault(); event.stopImmediatePropagation(); return; } if (isGuarded(event.target)) { editorView = readEditorView(event.target); if(!event.target.hasAttribute('wire:submit')) nativeSubmit = event; savedVersion = version; savingKey = active?.key; capture(); } }, true);
+    function askDiscard(event) {
+        const form = document.querySelector('[data-recovery-form]');
+        const dialog = form?.querySelector('[data-discard-kardex]');
+        if (!dialog || (!active?.dirty && !dirtyForms.has(form) && !hasFiles(wireOf(form)?.$get('photoFiles')))) return false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        capture();
+        if (!dialog.open) dialog.showModal();
+        return true;
+    }
     document.addEventListener('click', event => {
         const action = event.target.closest('button,a');
         if (!action) return;
+        const dialog = action.closest('[data-discard-kardex]');
+        if (dialog) {
+            event.preventDefault();
+            dialog.close();
+            if (action.hasAttribute('data-confirm-discard')) {
+                const form = dialog.closest('form');
+                clearTimeout(timer);
+                if (active?.form === form) { active.dirty = false; remove(active.key); }
+                dirtyForms.delete(form);
+                wireOf(form).$call('closeModal', true);
+            }
+            return;
+        }
         const call = action.getAttribute('wire:click') || action.getAttribute('wire:click.prevent') || '';
+        if (/^(addLine|removeLine|removePendingPhoto)/.test(call)) {
+            initForm();
+            if (active) { active.dirty = true; version++; dirtyForms.add(active.form); }
+        }
+        if (call === 'closeModal' && !uploading && askDiscard(event)) return;
         if (/save|sendCurrent|createIntervention/.test(call)) { editorView = readEditorView(action.closest('form')); savedVersion = version; savingKey = active?.key; capture(); }
         const leaves = /^(closeModal|cancelEdit|navigate|openSystem|showSummary|backSummary)/.test(call) || (action.tagName === 'A' && action.target !== '_blank' && action.getAttribute('href') && !action.getAttribute('href').startsWith('#') && !action.hasAttribute('download'));
         if (leaves && uploading) { event.preventDefault(); event.stopImmediatePropagation(); return; }
@@ -212,6 +240,11 @@
     }, true);
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && uploading) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+        if (event.key === 'Escape' && document.querySelector('[data-discard-kardex][open]')) {
+            event.stopImmediatePropagation();
+            return;
+        }
+        if (event.key === 'Escape' && !document.querySelector('.photo-gallery[open]') && askDiscard(event)) return;
         if (event.key !== 'Escape' || document.querySelector('.photo-gallery[open]') || !isDirty() || !document.querySelector('.admin-modal,[data-recovery-form]')) return;
         capture();
         if (!confirm('Hay cambios sin confirmar. ¿Cerrar el formulario? Guarda primero si tienes fotos pendientes.')) { event.preventDefault(); event.stopImmediatePropagation(); }
@@ -220,7 +253,7 @@
     window.addEventListener('beforeunload', event => { if(nativeSubmit && !nativeSubmit.defaultPrevented) return; if (isDirty() || uploading) { capture(); event.preventDefault(); event.returnValue = ''; } });
     document.addEventListener('visibilitychange', () => { if (document.hidden) capture(); });
     window.addEventListener('kardex-operation-saved', () => { if(!active && savedVersion===version) {document.querySelectorAll('form').forEach(f=>dirtyForms.delete(f));savedVersion=null;} });
-    window.addEventListener('kardex-saved', () => {
+    window.addEventListener('kardex-saved', event => {
         restoreEditorView(editorView);
         editorView = null;
         // A successful server/local save is the only event that removes the recovery copy.
@@ -228,7 +261,9 @@
         if (savingKey) remove(savingKey);
         if (active) { remove(active.key); active.dirty = false; const hint = active.form.querySelector('[data-recovery-status]'); if (hint) hint.textContent = '';  dirtyForms.delete(active.form); }
         document.querySelectorAll('form').forEach(f=>dirtyForms.delete(f));
-        savedVersion = null; savingKey = null; notice('Borrador guardado.',{duration:1500}); scheduleScan();
+        savedVersion = null; savingKey = null;
+        if (event.detail?.message) notice(event.detail.message,{duration:1500});
+        scheduleScan();
     });
     document.addEventListener('livewire-upload-start', event => {
         uploading++;

@@ -119,7 +119,7 @@ class ProjectWorkspaceTest extends TestCase
         $this->assertNull($a->location_id);
         $this->assertSame(1, $a->interventions()->count());
         $this->assertSame('borrador', $a->interventions()->firstOrFail()->status);
-        $c->call('open', 'intervention', $a->id)->call('createIntervention')->assertRedirect(route('interventions.show', Intervention::latest('id')->firstOrFail()));
+        $c->call('open', 'intervention', $a->id)->call('createIntervention')->assertSet('modal', '')->assertDispatched('kardex-saved');
         $this->assertSame([1, 2], $a->interventions()->pluck('number')->all());
         $this->assertDatabaseHas('activities', ['name' => 'Limpieza']);
     }
@@ -470,7 +470,7 @@ class ProjectWorkspaceTest extends TestCase
             'files' => [UploadedFile::fake()->createWithContent('nueva.png', $png)],
         ])->assertOk();
         $c->call('acceptUploadedPhotos', $upload->json('token'))->assertReturned(['ok' => true])
-            ->call('saveEditedIntervention')->assertHasNoErrors()->assertSee('Cambios guardados.');
+            ->call('saveEditedIntervention')->assertHasNoErrors()->assertSet('modal', '')->assertRedirect(route('projects.show', $p));
         $this->assertSame(1, Equipment::count());
         $this->assertSame(1, Intervention::count());
         $this->assertSame(2, $i->activities()->count());
@@ -529,7 +529,7 @@ class ProjectWorkspaceTest extends TestCase
         $this->assertSame('borrador', $i->fresh()->status);
         $c->set('activityData.'.$t->id.'_preventivo.0.result', 'realizado')
             ->set('form.conclusions', 'Operativo')
-            ->call('saveEditedIntervention', true)->assertHasNoErrors()->assertRedirect(route('interventions.show', $i));
+            ->call('saveEditedIntervention', true)->assertHasNoErrors()->assertSet('modal', '')->assertRedirect(route('projects.show', $p));
         $this->assertSame('revision', $i->fresh()->status);
         $this->assertSame('realizado', $i->activities()->firstOrFail()->result);
     }
@@ -675,7 +675,8 @@ class ProjectWorkspaceTest extends TestCase
         $editor->set('form.conclusions','Operativo')->set('activityData.'.$template->id.'_preventivo.0.result','realizado')
             ->call('saveCurrentMaintenance')->assertHasNoErrors();
         $this->assertSame('borrador',$record->fresh()->status);
-        $editor->call('saveEditedIntervention',true)->assertHasErrors('technical.0');
+        $editor=Livewire::test(ProjectWorkspace::class,['project'=>$project,'intervention'=>$record->fresh()]);
+        $editor->call('saveEditedIntervention',true)->assertHasErrors('technical.0')->assertSet('modal','edit');
         $this->assertSame('borrador',$record->fresh()->status);
         $editor->set('technical.0',2)->call('sendCurrentMaintenance')->assertHasNoErrors();
         $this->assertSame('revision',$record->fresh()->status);
