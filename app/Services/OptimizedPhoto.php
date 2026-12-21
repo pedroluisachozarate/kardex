@@ -14,7 +14,7 @@ class OptimizedPhoto
         $disk = Storage::disk('local');
         $photo->refresh();
         abort_unless($disk->exists($photo->path), 404, 'La fotografía ya no está disponible.');
-        if ($photo->optimized_at) {
+        if ($photo->optimized_at || (config('mobile.enabled') && ! function_exists('imagewebp'))) {
             return $disk->path($photo->path);
         }
         try {

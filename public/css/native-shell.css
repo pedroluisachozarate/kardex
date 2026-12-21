@@ -6,6 +6,7 @@ body[data-device]{--inset-top:var(--device-bar,0px)}
 [data-blocked]{opacity:.56!important;cursor:not-allowed!important;filter:grayscale(1)}
 button[data-online-only][data-blocked]::after{content:"Requiere conexión";display:block;font-size:11px}
 button[data-online-only][data-blocked]{display:flex;flex-direction:column;gap:1px;height:auto;white-space:normal}
+[data-online-hint][hidden],[data-reservation-hint][hidden]{display:none!important}
 [data-online-hint]{color:#64748b}
 @media(max-width:760px){body[data-device] .admin-overlay{top:var(--device-bar,0px);padding-top:0}body[data-device] .admin-modal{max-height:calc(100dvh - var(--device-bar,0px))}}
 

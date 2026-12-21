@@ -24,6 +24,9 @@ class Intervention extends Model
 
     public function getStatusLabelAttribute(): string
     {
+        if ($this->duplicate_pending) {
+            return 'Posible duplicado · En revisión';
+        }
         if ($this->has_conflict) {
             return 'Conflicto – revisar';
         }

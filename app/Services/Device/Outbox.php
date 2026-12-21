@@ -47,11 +47,12 @@ class Outbox
         });
     }
 
-    public function send(Intervention $record): void
+    public function send(Intervention $record): bool
     {
         $data = $this->freeze($record->id);
         $uuids = collect($data['activities'])->pluck('photos')->flatten();
-        foreach ($uuids as $uuid) {
+        // The server has verified all staged files before requesting a duplicate review.
+        foreach ($record->duplicate_pending ? [] : $uuids as $uuid) {
             $photo = Photo::where('mobile_uuid', $uuid)->firstOrFail();
             $handle = Storage::disk('local')->readStream($photo->path);
             if (! $handle) {
@@ -70,6 +71,11 @@ class Outbox
             }
         }
         $response = DeviceProfile::server()->post('changes', $data);
+        if ($response->status() === 409 && $response->json('duplicate_pending') === true && $response->json('uuid') === $data['uuid']) {
+            $record->update(['duplicate_pending' => true]);
+
+            return false;
+        }
         if ($response->status() === 422 && $response->json('errors') && $record->fresh()?->pending_uuid !== $data['uuid']) {
             // Only an explicit validation rejection lets a newer correction
             // replace the frozen attempt. Never thaw on a timeout or a 5xx.
@@ -92,13 +98,28 @@ class Outbox
         DB::transaction(function () use ($record, $r, $uuids) {
             $i = Intervention::lockForUpdate()->findOrFail($record->id);
             $same = $i->pending_uuid === $r['uuid'];
-            $i->asset->update(['remote_id' => $r['asset_id'], 'number' => $r['asset_number']]);
+            $i->duplicate_pending = false;
+            $asset = $i->asset;
+            $existing = $asset->project->assets()->where('remote_id', $r['asset_id'])->whereKeyNot($asset->id)->first();
+            if ($existing) {
+                abort_if($asset->remote_id || $existing->template_id !== $asset->template_id, 409);
+                foreach ($asset->interventions()->orderBy('id')->get() as $child) {
+                    $child->update(['project_equipment_id' => $existing->id, 'number' => $existing->next_intervention]);
+                    $existing->increment('next_intervention');
+                }
+                $i->refresh();
+                $i->duplicate_pending = false;
+                $asset->delete();
+                $asset->equipment->delete();
+            } else {
+                $asset->update(['remote_id' => $r['asset_id'], 'number' => $r['asset_number']]);
+            }
             $i->fill(['remote_id' => $r['intervention_id'], 'number' => $r['number']]);
             if (! $r['conflict']) {
                 foreach ($uuids as $uuid) {
                     Photo::where('mobile_uuid', $uuid)->update(['remote_id' => $r['photos'][$uuid], 'synced_at' => now()]);
                 }
-                $i->fill(['version' => $r['version'], 'reserved_by' => null, 'status' => $r['status']]);
+                $i->fill(['version' => $r['version'], 'reserved_by' => null, 'reservation_device' => null, 'status' => $r['status']]);
             } elseif ($same) {
                 foreach (Photo::whereIn('mobile_uuid', $uuids)->get() as $photo) {
                     $photo->delete();
@@ -115,5 +136,7 @@ class Outbox
                 'receipt' => json_encode($r, JSON_THROW_ON_ERROR)]);
             DB::table('device_state')->where('user_id', auth()->id())->update(['digest' => null]);
         });
+
+        return true;
     }
 }

@@ -69,6 +69,10 @@ class Replica
                     ->whereNotIn('id', ProjectEquipment::select('template_id'))->delete();
             }
             DB::table('sync_operations')->whereNotNull('receipt')->whereNotNull('payload')->delete();
+            DB::table('equipment_reviews')->delete();
+            foreach ($snapshot['reviews'] ?? [] as $review) {
+                DB::table('equipment_reviews')->insert($review);
+            }
             foreach ($snapshot['conflicts'] ?? [] as $conflict) {
                 $conflict['intervention_id'] = $recordMap[$conflict['intervention_id']];
                 DB::table('sync_operations')->insert($conflict);
@@ -86,6 +90,7 @@ class Replica
 
     private function importRecord(Intervention $i, array $record): void
     {
+        $i->reservation_device = ($record['reserved_here'] ?? false) ? 'here' : null;
         $i->fill(Arr::only($record, ['number', 'version', 'reserved_by', 'has_conflict', 'status', 'created_by', 'date',
             'type', 'snapshot', 'finalized_at', 'mobile_sync_complete', 'review_note', 'measurements', 'parts',
             ...MaintenanceFields::TEXT]))->save();

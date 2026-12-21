@@ -34,7 +34,7 @@ const laravel=String.raw`require 'vendor/autoload.php'; $app=require 'bootstrap/
 async function start(side) {
     const appRoot=side==='device' ? deviceRoot : root;
     const uploadTmp=path.join(env(side).LARAVEL_STORAGE_PATH,'framework','php-uploads');
-    const proc=spawn(php,['-d','variables_order=EGPCS','-d','upload_tmp_dir='+uploadTmp,'-S',new URL(urlOf(side)).host,path.join(appRoot,'vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php')],{cwd:path.join(appRoot,'public'),env:env(side),stdio:'ignore',windowsHide:true});
+    const proc=spawn(php,[...(side==='device'?['-d','disable_functions=imagejpeg,imagewebp,imagecreatefromwebp']:[]),'-d','variables_order=EGPCS','-d','upload_tmp_dir='+uploadTmp,'-S',new URL(urlOf(side)).host,path.join(appRoot,'vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php')],{cwd:path.join(appRoot,'public'),env:env(side),stdio:'ignore',windowsHide:true});
     processes.push(proc);
     for(let n=0;n<40;n++) {
         try { const r=await fetch(urlOf(side)+'/up'); if(r.ok)return proc; } catch {}
@@ -106,6 +106,22 @@ async function start(side) {
         assert.equal(await page.locator('#device-status').innerText(),'');
         await page.goto(device+'/intervenciones/1');
         await page.locator('.detail-sheet').getByText('En revisión').waitFor();
+        for(let pass=0;pass<2;pass++){
+            await new Promise(resolve=>{central.once('exit',resolve);central.kill();});
+            await page.evaluate(()=>window.kardexSync());
+            await page.locator('#device-status').filter({hasText:'Sin conexión'}).waitFor();
+            await page.reload();
+            await page.locator('.detail-sheet').getByText('En revisión').waitFor();
+            const thumb=await page.request.get(device+'/fotos/1/miniatura');
+            assert.equal(thumb.status(),200);
+            assert.equal((await thumb.body()).subarray(0,2).toString('hex'),'ffd8');
+            const copy=await page.request.get(device+'/intervenciones/1/imprimir');
+            assert.equal(copy.status(),200);
+            assert.ok((await copy.body()).includes(Buffer.from('/DCTDecode')));
+            central=await start('server');
+            await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+            await page.locator('#device-status').waitFor({state:'hidden'});
+        }
         const result=run('server',['-r',laravel+String.raw`echo json_encode(App\Models\Intervention::get(['number','status','observations','conclusions']));`]);
         assert.deepEqual(JSON.parse(result),[{number:1,status:'revision',observations:'Sin perder la pantalla',conclusions:'Funcionando'}]);
         assert.equal(run('server',['-r',laravel+String.raw`echo App\Models\Photo::count();`]),'1');

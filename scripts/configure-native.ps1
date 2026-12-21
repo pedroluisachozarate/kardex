@@ -10,6 +10,14 @@ $main=Join-Path $BuildPath 'nativephp/android/app/src/main'
 $utf8=[Text.UTF8Encoding]::new($false)
 $manifest=Join-Path $main 'AndroidManifest.xml'
 $xml=[IO.File]::ReadAllText($manifest)
+# Both launcher shapes use Android's adaptive mask and the same Kardex mark.
+$iconRoot=Join-Path (Split-Path -Parent $PSScriptRoot) 'resources/android'
+foreach ($folder in @('drawable','mipmap-anydpi-v26','values')) {
+    $target=Join-Path $main "res/$folder"
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Copy-Item -Path (Join-Path $iconRoot "$folder/kardex_*.xml") -Destination $target -Force
+}
+$xml=$xml -replace 'android:(icon|roundIcon)="@mipmap/ic_launcher(?:_round)?"','android:$1="@mipmap/kardex_launcher"'
 $xml=$xml -replace 'android:allowBackup="true"','android:allowBackup="false"' -replace '\s+android:usesCleartextTraffic="(true|false)"',''
 $xml=$xml.Replace('<application','<application android:usesCleartextTraffic="false"')
 if (!$xml.Contains('androidx.profileinstaller.ProfileInstallReceiver')) {

@@ -30,6 +30,7 @@ class ReplicaController extends Controller
                 continue;
             }
             DB::transaction(function () use ($item, $user, $disabled) {
+                DB::table('equipment_reviews')->where('user_id', $user->id)->where('project_id', $item['project_id'])->delete();
                 if (DB::table('sync_discards')->insertOrIgnore(['uuid' => $item['uuid'], 'user_id' => $user->id,
                     'project_id' => $item['project_id'], 'created_at' => now()])) {
                     AuditLog::create(['user_id' => $user->id, 'action' => 'Cambio local descartado',
@@ -66,7 +67,9 @@ class ReplicaController extends Controller
 
                         return $activity->attributesToArray() + ['photos' => $photos];
                     });
-                    $record = Arr::except($i->attributesToArray(), ['mobile_uuid', 'pending_uuid', 'pending_review', 'remote_id', 'opened_online_at']);
+                    $record = Arr::except($i->attributesToArray(), ['reservation_device', 'duplicate_pending', 'mobile_uuid', 'pending_uuid', 'pending_review', 'remote_id', 'opened_online_at']);
+                    $record['reserved_here'] = $i->reserved_by === auth()->id() && $i->reservation_device !== null
+                        && $i->reservation_device === InterventionReservation::device();
                     $record['date'] = $i->date->toDateString();
                     // Never send server storage paths, even for a finalized snapshot.
                     if (isset($record['snapshot']['activities'])) {
@@ -93,10 +96,12 @@ class ReplicaController extends Controller
 
             return $log->only('user_id', 'intervention_id', 'action', 'created_at') + ['note' => $log->details['note'] ?? null];
         });
-        $users = User::whereKey($ids->filter()->unique()->values())->get(['id', 'name', 'role']);
         $conflicts = $user->role === 'supervisor' ? DB::table('sync_operations')->whereIn('intervention_id', $records)
             ->whereNotNull('payload')->get()->all() : [];
-        $body = compact('projects', 'users', 'history', 'conflicts');
+        $reviews = $user->role === 'supervisor' ? DB::table('equipment_reviews')->whereIn('project_id', $assigned)
+            ->whereNull('reviewed_by')->get()->all() : [];
+        $users = User::whereKey($ids->merge(array_column($reviews, 'user_id'))->filter()->unique()->values())->get(['id', 'name', 'role']);
+        $body = compact('projects', 'users', 'history', 'conflicts', 'reviews');
         $digest = hash('sha256', json_encode($body, JSON_THROW_ON_ERROR));
 
         return response()->json(['user_id' => $user->id, 'assigned' => $assigned, 'digest' => $digest, 'discarded' => $discarded]
@@ -118,7 +123,8 @@ class ReplicaController extends Controller
         $record = InterventionReservation::acquire($intervention, $request->user());
 
         return response()->json($record->only('id', 'reserved_by', 'status', 'version')
-            + ['editor' => $record->editor?->only('id', 'name', 'role')]);
+            + ['reserved_here' => $record->reserved_by === $request->user()->id && $record->reservation_device !== null
+                && $record->reservation_device === InterventionReservation::device(), 'editor' => $record->editor?->only('id', 'name', 'role')]);
     }
 
     public function unlock(Request $request, Intervention $intervention)
@@ -132,6 +138,14 @@ class ReplicaController extends Controller
     {
         abort_unless($photo->activity->intervention->asset->project->users()->whereKey($request->user()->id)->exists(), 403);
 
-        return response()->file(app(OptimizedPhoto::class)->path($photo), ['Cache-Control' => 'private, no-store']);
+        $path = app(OptimizedPhoto::class)->path($photo);
+        if ($request->header('X-Kardex-Image') === 'jpeg') {
+            $jpeg = \App\Services\KardexPdf::jpeg(file_get_contents($path));
+            abort_if(! $jpeg, 422, 'No se pudo preparar la fotografía.');
+
+            return response($jpeg, 200, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, no-store']);
+        }
+
+        return response()->file($path, ['Cache-Control' => 'private, no-store']);
     }
 }

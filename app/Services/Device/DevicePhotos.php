@@ -3,7 +3,6 @@
 namespace App\Services\Device;
 
 use App\Models\Intervention;
-use App\Models\MobileDraft;
 use App\Models\Photo;
 use App\Services\PhotoThumbnail;
 use Illuminate\Support\Facades\DB;
@@ -62,32 +61,13 @@ class DevicePhotos
         Storage::disk('local')->delete([$photo->path, $photo->path.'.thumb.jpg']);
     }
 
-    public static function clean(): int
-    {
-        $count = 0;
-        $limit = now()->subMonthsNoOverflow(3);
-        foreach (Photo::whereNotNull('remote_id')->where('synced_at', '<', $limit)->cursor() as $photo) {
-            if (Storage::disk('local')->exists($photo->path)) {
-                self::remove($photo);
-                $count++;
-            }
-        }
-        foreach (MobileDraft::where('owner_id', auth()->id())->where('sync_status', 'synced')->where('updated_at', '<', $limit)->get() as $draft) {
-            Storage::disk('local')->delete(array_column($draft->photos, 'path'));
-            $count += count($draft->photos);
-            $draft->update(['photos' => []]);
-        }
-
-        return $count;
-    }
-
     public static function cache(Intervention $record): void
     {
         if (! $record->remote_id || ! DeviceProfile::state()['online']) {
             return;
         }
         // This marker exists only while a user-initiated download is incomplete.
-        // A completed or deliberately cleaned record is never refetched by polling.
+        // A completed record is never refetched by polling.
         self::attempt($record);
     }
 
@@ -128,18 +108,29 @@ class DevicePhotos
                     continue;
                 }
                 try {
-                    if (! $disk->exists($photo->path)) {
-                        $response = DeviceProfile::server()->timeout(12)->get('photos/'.$photo->remote_id);
+                    $type = $disk->exists($photo->path) ? (@getimagesize($disk->path($photo->path))[2] ?? null) : null;
+                    $android = ! config('mobile.desktop_runtime');
+                    if (! $type || ($android && $type !== IMAGETYPE_JPEG && str_starts_with($photo->path, 'replica/'))) {
+                        $response = DeviceProfile::server()->withHeaders(['X-Kardex-Image' => 'jpeg'])->timeout(8)->get('photos/'.$photo->remote_id);
                         if ($response->status() === 404) {
                             // Retry unavailable evidence on the next explicit open.
                             continue;
                         }
                         $bytes = $response->throw()->body();
-                        if (! @getimagesizefromstring($bytes) || ! $disk->put($photo->path, $bytes)) {
+                        $format = @getimagesizefromstring($bytes)[2] ?? null;
+                        if (! in_array($format, [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP], true)
+                            || ($format === IMAGETYPE_JPEG && ! str_ends_with(rtrim($bytes), "\xff\xd9"))) {
+                            throw new \RuntimeException('Foto incompleta.');
+                        }
+                        $temp = $photo->path.'.'.Str::uuid().'.tmp';
+                        if (! $disk->put($temp, $bytes) || ! $disk->move($temp, $photo->path)) {
+                            $disk->delete($temp);
                             throw new \RuntimeException('Foto incompleta.');
                         }
                     }
-                    app(PhotoThumbnail::class)->path($photo);
+                    if (function_exists('imagejpeg')) {
+                        app(PhotoThumbnail::class)->path($photo);
+                    }
                 } catch (\Throwable $e) {
                     $complete = false;
                     logger()->warning('device_photo_pending', ['photo' => $photo->remote_id, 'exception' => get_class($e),

@@ -38,24 +38,9 @@ class KardexPdf
 
                     $bytes = Storage::disk('local')->get($photo['path']);
 
-                    $image = @imagecreatefromstring($bytes);
-
-                    if ($image !== false) {
-
-                        $scale = min(1, 1000 / max(imagesx($image), imagesy($image)));
-
-                        $thumb = imagescale($image, max(1, (int) (imagesx($image) * $scale)), max(1, (int) (imagesy($image) * $scale)));
-
-                        ob_start();
-
-                        imagejpeg($thumb, null, 85);
-
-                        $source = 'data:image/jpeg;base64,'.base64_encode(ob_get_clean());
-
-                        imagedestroy($thumb);
-
-                        imagedestroy($image);
-
+                    $jpeg = self::jpeg($bytes ?? '');
+                    if ($jpeg !== null) {
+                        $source = 'data:image/jpeg;base64,'.base64_encode($jpeg);
                     }
 
                 }
@@ -81,6 +66,32 @@ class KardexPdf
 
         ];
 
+    }
+
+    public static function jpeg(string $bytes): ?string
+    {
+        $info = @getimagesizefromstring($bytes);
+        if (! $info) {
+            return null;
+        }
+        // NativePHP may have GD without libjpeg. Dompdf can embed JPEG directly.
+        if ($info[2] === IMAGETYPE_JPEG && (max($info[0], $info[1]) <= 1000 || ! function_exists('imagejpeg'))) {
+            return str_ends_with(rtrim($bytes), "\xff\xd9") ? $bytes : null;
+        }
+        if (! function_exists('imagejpeg') || ! ($image = @imagecreatefromstring($bytes))) {
+            return null;
+        }
+        $scale = min(1, 1000 / max($info[0], $info[1]));
+        $thumb = imagescale($image, max(1, (int) ($info[0] * $scale)), max(1, (int) ($info[1] * $scale)));
+        if (! $thumb) {
+            return null;
+        }
+        ob_start();
+        try {
+            return imagejpeg($thumb, null, 85) ? ob_get_contents() : null;
+        } finally {
+            ob_end_clean();
+        }
     }
 
     public function render(Intervention $i)

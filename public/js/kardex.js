@@ -47,7 +47,9 @@ async function prepareActivityPhoto(file) {
         try { await image.decode(); }
         catch { throw new Error('No se pudo leer la imagen. Selecciona una foto JPG, PNG o WebP.'); }
         const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
-        const supported = /^image\/(jpeg|png|webp)$/.test(file.type);
+        const supported = document.body.dataset.device === 'android'
+            ? file.type === 'image/jpeg'
+            : /^image\/(jpeg|png|webp)$/.test(file.type);
         if (supported && longestSide <= 1920 && file.size <= 300 * 1024) return file;
 
         const scale = Math.min(1, 1920 / longestSide);

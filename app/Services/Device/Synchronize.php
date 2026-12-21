@@ -76,12 +76,23 @@ class Synchronize
                             if ($item instanceof MobileDraft) {
                                 app(SyncMobileDraft::class)->run($item, DeviceProfile::token());
                             } else {
-                                $this->outbox->send($item);
+                                if (! $this->outbox->send($item)) {
+                                    $blocked[$item->project_equipment_id] = true;
+                                    $result['duplicate_pending'] = true;
+                                    $result['changed'] = $result['changed'] || $item->wasChanged('duplicate_pending');
+
+                                    continue;
+                                }
                             }
                             $sent = true;
                         } catch (ConnectionException $e) {
                             throw $e;
                         } catch (\Throwable $e) {
+                            if ($item instanceof MobileDraft && $e instanceof RequestException && $e->response->status() === 409
+                                && $e->response->json('duplicate_pending') === true) {
+                                $result['duplicate_pending'] = true;
+                                continue;
+                            }
                             if ($item instanceof Intervention) {
                                 $blocked[$item->project_equipment_id] = true;
                             }

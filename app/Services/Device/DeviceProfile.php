@@ -47,7 +47,20 @@ class DeviceProfile
 
     public static function server()
     {
-        return app(MobileGateway::class)->request(self::token())->connectTimeout(3);
+        $key = 'profiles/'.auth()->id().'.installation';
+        $disk = Storage::disk('local');
+        if (! $disk->exists($key)) {
+            \Illuminate\Support\Facades\Cache::lock('installation-'.auth()->id(), 10)->block(5, function () use ($disk, $key) {
+                if (! $disk->exists($key) && ! $disk->put($key, (string) Str::uuid())) {
+                    throw new \RuntimeException('No se pudo identificar este dispositivo.');
+                }
+            });
+        }
+        $device = $disk->get($key);
+        abort_unless(Str::isUuid($device), 503);
+
+        return app(MobileGateway::class)->request(self::token())->connectTimeout(3)
+            ->withHeaders(['X-Kardex-Device' => $device]);
     }
 
     public static function state(): array
@@ -65,16 +78,25 @@ class DeviceProfile
         if (! $user?->active || $user->role !== 'tecnico' || $user->must_change_password) {
             return false;
         }
-        if ($record && (! in_array($record->status, ['borrador', 'observado']) || $record->pending_review ||
+        if ($record && (! in_array($record->status, ['borrador', 'observado']) || $record->pending_review || $record->duplicate_pending ||
             ($record->reserved_by && $record->reserved_by !== $user->id))) {
             return false;
         }
         if (! config('mobile.enabled')) {
-            return true;
+            return ! $record?->reserved_by || ! $record->reservation_device;
         }
 
         return $user->id === session('mobile.owner') && ! self::state()['expired']
-            && (! $record || $record->created_by === $user->id || $record->reserved_by === $user->id);
+            && (! $record || (! $record->remote_id && $record->created_by === $user->id)
+                || ($record->remote_id && $record->reserved_by === $user->id && $record->reservation_device === 'here'));
+    }
+
+    public static function provisionalTechnical(Intervention $record): bool
+    {
+        return config('mobile.enabled') && ! $record->duplicate_pending && ! $record->asset->remote_id && ! $record->remote_id
+            && $record->created_by === auth()->id()
+            && ! DB::table('sync_operations')->whereIn('intervention_id', $record->asset->interventions()->select('id'))
+                ->whereNull('receipt')->exists();
     }
 
     public static function requireWrite(?Intervention $record = null): void

@@ -4,11 +4,18 @@
     if (!bar) return;
     let running = null, timer, retry = 3000, online = false, expired = false, pending = 0;
     const api = async path => {
-        const r = await fetch('/device/' + path, {method:'POST', cache:'no-store',
+        const form = document.querySelector('[data-recovery-mode="edit"]');
+        const editing = form?.dataset.recoveryId;
+        const r = await fetch('/device/' + path + (editing ? '?editing='+encodeURIComponent(editing) : ''), {method:'POST', cache:'no-store',
             headers:{'X-CSRF-TOKEN':document.querySelector('meta[name=csrf-token]').content, Accept:'application/json'}});
         if (r.status === 401 || r.status === 419) return {login:true};
         if (!r.ok) throw new Error('Servicio local no disponible');
-        return r.json();
+        const data = await r.json();
+        if (data.editor && form?.isConnected && String(data.editor.id) === form.dataset.recoveryId) {
+            form.toggleAttribute('data-readonly', !data.editor.writable);
+            form.querySelector('.technical-inputs')?.toggleAttribute('data-existing-technical', !data.editor.provisional);
+        }
+        return data;
     };
     const message = text => {
         bar.hidden = !text;
@@ -34,10 +41,11 @@
                 delete el.dataset.wasDisabled;
             }
         };
-        controls.forEach(el => toggle(el, !online || expired));
-        document.querySelectorAll('[data-online-hint]').forEach(el => el.hidden = online);
+        controls.forEach(el => toggle(el, !online || expired || !!el.closest('[data-readonly]')));
+        document.querySelectorAll('[data-reservation-hint]').forEach(el => el.hidden = !el.closest('[data-readonly]'));
+        document.querySelectorAll('[data-online-hint]').forEach(el => el.hidden = online || !el.closest('form')?.querySelector('[data-existing-technical]'));
         document.querySelectorAll('[data-recovery-form] input,[data-recovery-form] textarea,[data-recovery-form] select,[data-recovery-form] button:not(.footer-cancel),[data-register-asset],.equipment-add-maintenance')
-            .forEach(el => { if (!el.closest('[data-existing-technical]') || el.hasAttribute('data-record-location')) toggle(el, expired); });
+            .forEach(el => { if (!el.closest('[data-existing-technical]') || el.hasAttribute('data-record-location')) toggle(el, expired || !!el.closest('[data-readonly]')); });
     }
     const offline = warning => {
         online = false;
@@ -79,8 +87,8 @@
             if (!online) offline(r.warning);
             else {
                 message('');
-                const issue = pending && r.retry ? 'Cambios pendientes. Se reintentará automáticamente.' :
-                    (r.photos_pending ? 'Fotos pendientes de descarga.' : '');
+                const issue = r.duplicate_pending ? 'Posible equipo duplicado. Pendiente de revisión del supervisor.' :
+                    pending && r.retry ? 'Cambios pendientes. Se reintentará automáticamente.' : '';
                 if (issue && lastIssue !== issue) flash(issue);
                 lastIssue = issue;
                 permissions();
@@ -96,7 +104,7 @@
         } catch {
             online = false;
             permissions();
-            if (lastIssue !== 'sync') flash('Se reintentará la sincronización.');
+            offline(false);
             lastIssue = 'sync';
             delay = 10000;
             return false;
@@ -113,11 +121,16 @@
     }
     window.kardexSync = sync;
     addEventListener('online', () => { retry = 3000; if (running) rerun = true; else sync(); });
-    addEventListener('offline', () => { offline(false); sync(); });
+    addEventListener('offline', () => { offline(false); if (running) rerun = true; else sync(); });
     addEventListener('pageshow', sync);
     document.addEventListener('visibilitychange', sync);
     addEventListener('kardex-saved', () => { pending++; if (running) rerun = true; else setTimeout(sync, 150); });
     document.addEventListener('click', e => {
+        if (pending && e.target.closest('form[action$="/logout"] button')) {
+            e.preventDefault(); e.stopImmediatePropagation();
+            window.kardexExperience?.notice('Sincroniza los cambios pendientes antes de salir.');
+            return;
+        }
         const pdf = e.target.closest('a[href$="/imprimir"]');
         if (pdf && body.dataset.device === 'android' && window.KardexPDF) {
             e.preventDefault(); e.stopImmediatePropagation();
@@ -133,12 +146,6 @@
             window.kardexExperience?.notice('Requiere conexión');
         }
     }, true);
-    document.querySelector('[data-device-clean]')?.addEventListener('click', async () => {
-        try {
-            const result = await api('clean');
-            window.kardexExperience?.notice('Fotos sincronizadas de hace más de 3 meses eliminadas: ' + result.count);
-        } catch { window.kardexExperience?.notice('No se pudo liberar espacio.'); }
-    });
     new MutationObserver(permissions).observe(document.querySelector('main'), {childList:true, subtree:true});
     permissions();
     sync();

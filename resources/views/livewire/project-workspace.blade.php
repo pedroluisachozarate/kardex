@@ -1,5 +1,25 @@
 <div class="admin-workspace project-workspace" data-recovery-scope="web-{{ auth()->id() }}-project-{{ $projectId }}" x-data @keydown.escape.window="$wire.closeModal()">
 <header class="page-heading project-compact-heading"><a class="dashboard-back" href="{{ route('projects.index') }}" aria-label="Volver a proyectos" title="Volver a proyectos"><x-icon name="back"/></a><div><p class="eyebrow">{{ $project->client->name }}</p><h1>{{ $project->name }}</h1></div></header>
+@if(auth()->user()->role === 'supervisor')
+    @foreach(\Illuminate\Support\Facades\DB::table('equipment_reviews')->where('project_id', $projectId)->whereNull('reviewed_by')->get() as $review)
+        <section class="card detail-review" wire:key="review-{{ $review->uuid }}">
+            <h2>Posible equipo duplicado</h2>
+            <p>{{ $project->templates->firstWhere('id', $review->template_id)?->name }} · Serie {{ $review->serial ?? '—' }} · Código {{ $review->code ?? '—' }}</p>
+            <form method="POST" action="{{ route('device.review', $review->uuid) }}">@csrf
+                <label>Destino del mantenimiento
+                    <select name="asset" required data-online-only>
+                        <option value="">Seleccionar equipo</option>
+                        @foreach(json_decode($review->candidates, true) as $candidate)
+                            <option value="{{ $candidate['id'] }}">{{ $candidate['name'] }} · Serie {{ $candidate['serial'] ?? '—' }} · Código {{ $candidate['code'] ?? '—' }}</option>
+                        @endforeach
+                        <option value="0">Autorizar un equipo nuevo</option>
+                    </select>
+                </label>
+                <button class="button" data-online-only>Confirmar destino</button>
+            </form>
+        </section>
+    @endforeach
+@endif
 @if($isAdmin)
 <div class="admin-tabs project-admin-tabs" role="tablist" aria-label="Secciones del proyecto">
 @foreach(['types' => ['Tipos de equipo', 'file'], 'members' => ['Personal', 'users']] as $key => [$label, $icon])
@@ -92,6 +112,9 @@
 @else
 <form @if(in_array($modal,['asset','edit','intervention'])) data-recovery-form data-recovery-mode="{{ $modal }}" data-recovery-id="{{ $editing }}" @endif wire:submit="{{ ['type'=>'saveType','asset'=>'saveCurrentMaintenance','edit'=>'saveCurrentMaintenance','members'=>'saveMembers','intervention'=>'createIntervention'][$modal] }}" novalidate>
 @if(in_array($modal,['asset','edit','intervention']))
+    @if(config('mobile.enabled') && $modal === 'edit')
+        <p hidden wire:ignore data-reservation-hint class="workspace-recovery-status">Solo lectura. Vuelve a abrir el Kardex con conexión para reservarlo.</p>
+    @endif
     <p wire:ignore data-recovery-status class="workspace-recovery-status" role="status"></p>
 @endif
 <div class="drawer-body" wire:key="project-drawer-{{ $modal }}-{{ $editing }}">

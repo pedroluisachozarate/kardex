@@ -100,6 +100,15 @@ class MobileSyncController extends Controller
                         $identity[$column] = $value;
                     }
                 }
+                $choice = \App\Services\EquipmentReview::check($project, $data, $identity);
+                if ($choice === null) {
+                    return null;
+                }
+                if ($choice) {
+                    $asset = $project->assets()->where('template_id', $template->id)->lockForUpdate()->findOrFail($choice);
+                }
+            }
+            if (! $asset) {
                 $identity['name'] = $template->name.' #'.$project->code.'-'.sprintf('%03d', $project->next_kardex);
                 $equipment = Equipment::create($identity);
                 $asset = $project->assets()->create(['equipment_id' => $equipment->id, 'template_id' => $template->id, 'number' => $project->next_kardex, 'technical_data' => $technical, 'next_intervention' => 1]);
@@ -114,8 +123,13 @@ class MobileSyncController extends Controller
             }
             AuditLog::create(['user_id' => $request->user()->id, 'intervention_id' => $record->id, 'action' => 'Borrador sincronizado desde el celular']);
 
+            DB::table('equipment_reviews')->where('uuid', $data['uuid'])->where('user_id', $request->user()->id)->delete();
+
             return $record;
         });
+        if (! $record) {
+            return response()->json(['uuid' => $data['uuid'], 'duplicate_pending' => true], 409);
+        }
 
         return response()->json(['uuid' => $data['uuid'], 'intervention_id' => $record->id, 'asset_id' => $record->project_equipment_id, 'kardex' => $record->asset->kardex_code, 'number' => $record->number, 'status' => $record->status, 'activities' => $record->activities()->orderBy('id')->pluck('id')]);
     }

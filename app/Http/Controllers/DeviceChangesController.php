@@ -7,6 +7,8 @@ use App\Models\Equipment;
 use App\Models\Intervention;
 use App\Models\Photo;
 use App\Models\Template;
+use App\Services\EquipmentReview;
+use App\Services\InterventionReservation;
 use App\Services\MaintenanceFields;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -86,8 +88,8 @@ class DeviceChangesController extends Controller
                         ->where('action', 'Reserva de edición')->where('details->version', $d['version'])->exists(), 403);
                 }
                 if ($i->version !== $d['version'] || ! in_array($i->status, ['borrador', 'observado'])
-                    || ($i->reserved_by && $i->reserved_by !== $user->id)) {
-                    $i->update(['has_conflict' => true, 'reserved_by' => $i->reserved_by === $user->id ? null : $i->reserved_by]);
+                    || $i->reserved_by !== $user->id || $i->reservation_device !== InterventionReservation::device()) {
+                    $i->update(['has_conflict' => true]);
                     AuditLog::create(['user_id' => $user->id, 'intervention_id' => $i->id, 'action' => 'Conflicto – revisar']);
 
                     return $this->receipt($d, $i, [], true);
@@ -98,6 +100,15 @@ class DeviceChangesController extends Controller
                 abort_unless(hash_equals($template->syncVersion(), $d['template_version']), 409, 'La plantilla cambió.');
                 if (! $asset) {
                     [$technical, $identity] = $this->technical($template, $d['technical'] ?? []);
+                    $choice = EquipmentReview::check($project, $d, $identity);
+                    if ($choice === null) {
+                        return response()->json(['uuid' => $d['uuid'], 'duplicate_pending' => true], 409);
+                    }
+                    if ($choice) {
+                        $asset = $project->assets()->where('template_id', $template->id)->lockForUpdate()->findOrFail($choice);
+                    }
+                }
+                if (! $asset) {
                     $identity['name'] = $template->name.' #'.$project->code.'-'.sprintf('%03d', $project->next_kardex);
                     $equipment = Equipment::create($identity);
                     $asset = $project->assets()->create(['template_id' => $template->id, 'equipment_id' => $equipment->id,
@@ -135,9 +146,10 @@ class DeviceChangesController extends Controller
                 }
                 $i->fill(['status' => 'revision', 'review_note' => null]);
             }
-            $i->fill(['version' => $i->version + 1, 'reserved_by' => null])->save();
+            $i->fill(['version' => $i->version + 1, 'reserved_by' => null, 'reservation_device' => null])->save();
             AuditLog::create(['user_id' => $user->id, 'intervention_id' => $i->id,
                 'action' => $d['review'] ? 'Enviado a revisión desde el dispositivo' : 'Borrador sincronizado']);
+            DB::table('equipment_reviews')->where('uuid', $d['uuid'])->where('user_id', $user->id)->delete();
             DB::table('sync_uploads')->whereIn('uuid', $uuids)->delete();
 
             return $this->receipt($d, $i, $photos, false);
@@ -183,7 +195,7 @@ class DeviceChangesController extends Controller
         return DB::transaction(function () use ($intervention, $user, $data) {
             $asset = $intervention->asset()->lockForUpdate()->firstOrFail();
             $i = $asset->interventions()->lockForUpdate()->findOrFail($intervention->id);
-            abort_unless($i->reserved_by === $user->id && $i->version === $data['version'] && in_array($i->status, ['borrador', 'observado']), 409);
+            abort_unless($i->reserved_by === $user->id && $i->reservation_device === InterventionReservation::device() && $i->version === $data['version'] && in_array($i->status, ['borrador', 'observado']), 409);
             [$technical, $identity] = $this->technical($asset->template, $data['technical']);
             $asset->update(['technical_data' => array_replace($asset->technical_data, $technical)]);
             $asset->equipment->update($identity);

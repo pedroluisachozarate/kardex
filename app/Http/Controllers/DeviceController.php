@@ -3,7 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Models\Intervention;
-use App\Services\Device\DevicePhotos;
 use App\Services\Device\DeviceProfile;
 use App\Services\Device\Synchronize;
 use App\Services\InterventionReservation;
@@ -19,14 +18,50 @@ class DeviceController extends Controller
     {
         abort_unless(config('mobile.enabled'), 404);
 
-        return response()->json($sync->run());
+        $result = $sync->run();
+        if (! isset($result['busy']) && auth()->check() && ($id = request()->integer('editing'))) {
+            $record = Intervention::whereHas('asset.project.users', fn ($q) => $q->where('users.id', auth()->id()))->find($id);
+            $result['editor'] = ['id' => $id, 'writable' => $record && DeviceProfile::canEdit($record),
+                'provisional' => $record && DeviceProfile::provisionalTechnical($record)];
+        }
+
+        return response()->json($result);
     }
 
-    public function clean()
+    public function review(Request $request, string $uuid)
     {
-        abort_unless(config('mobile.enabled'), 404);
+        $user = $request->user();
+        abort_unless($user->role === 'supervisor', 403);
+        $data = $request->validate(['asset' => 'required|integer|min:0']);
+        if (config('mobile.enabled')) {
+            try {
+                $reply = DeviceProfile::server()->post('reviews/'.$uuid, $data);
+                if (! $reply->successful() || ! $reply->json('ok')) {
+                    return back()->withErrors(['review' => 'Actualiza el proyecto antes de decidir.']);
+                }
+                app(Synchronize::class)->run();
 
-        return response()->json(['count' => DevicePhotos::clean()]);
+                return back()->with('success', 'Decisión guardada. Se aplicará cuando sincronice el técnico.');
+            } catch (ConnectionException $e) {
+                return back()->withErrors(['review' => 'Requiere conexión']);
+            }
+        }
+        DB::transaction(function () use ($user, $uuid, $data) {
+            $row = DB::table('equipment_reviews')->where('uuid', $uuid)->whereNull('reviewed_by')->lockForUpdate()->first();
+            abort_unless($row, 409);
+            $project = $user->projects()->findOrFail($row->project_id);
+            $asset = (int) $data['asset'];
+            if ($asset) {
+                abort_unless(in_array($asset, array_column(json_decode($row->candidates, true), 'id'), true), 422);
+                $project->assets()->where('template_id', $row->template_id)->findOrFail($asset);
+            }
+            DB::table('equipment_reviews')->where('uuid', $uuid)->update(['selected_asset' => $asset, 'reviewed_by' => $user->id]);
+            \App\Models\AuditLog::create(['user_id' => $user->id, 'action' => 'Revisión de equipo duplicado',
+                'details' => ['uuid' => $uuid, 'project_id' => $project->id, 'asset' => $asset]]);
+        });
+
+        return $request->expectsJson() || $request->is('api/*') ? response()->json(['ok' => true])
+            : back()->with('success', 'Decisión guardada. Se aplicará cuando sincronice el técnico.');
     }
 
     public function unlock(Request $request, Intervention $intervention)

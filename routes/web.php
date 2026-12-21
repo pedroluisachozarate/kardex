@@ -18,8 +18,8 @@ Route::middleware('guest')->group(function () {
 });
 Route::middleware(['auth', EnsureAccountReady::class])->group(function () {
     Route::get('/native/connect', [MobileAppController::class, 'prepare'])->name('native.connect');
+    Route::post('/device/reviews/{uuid}', [\App\Http\Controllers\DeviceController::class, 'review'])->whereUuid('uuid')->name('device.review');
     Route::post('/device/sync', [\App\Http\Controllers\DeviceController::class, 'sync'])->name('device.sync');
-    Route::post('/device/clean', [\App\Http\Controllers\DeviceController::class, 'clean'])->name('device.clean');
     Route::post('/intervenciones/{intervention}/liberar', [\App\Http\Controllers\DeviceController::class, 'unlock'])->name('interventions.unlock');
     Route::get('/intervenciones/{intervention}/conflictos/{uuid}', [\App\Http\Controllers\DeviceController::class, 'conflictPhoto'])->name('conflicts.photo');
     Route::post('/logout', [AuthController::class, 'logout'])->name('logout');

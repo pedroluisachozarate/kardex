@@ -25,6 +25,10 @@ class AuthController extends Controller
     public function logout(Request $r)
     {
         if (config('mobile.enabled')) {
+            if (\App\Models\Intervention::whereNotNull('pending_uuid')->exists()
+                || \App\Models\MobileDraft::where('owner_id', auth()->id())->where('sync_status', '!=', 'synced')->exists()) {
+                return back()->withErrors(['review' => 'Hay cambios pendientes. Sincroniza antes de cerrar sesión.']);
+            }
             try {
                 \App\Services\Device\DeviceProfile::server()->timeout(4)->post('logout');
             } catch (\Throwable $e) {

@@ -1,6 +1,12 @@
+@if($i->duplicate_pending)
+    <div class="detail-review-note">Posible duplicado. El supervisor debe confirmar el equipo antes de sincronizar.</div>
+@endif
+@if(config('mobile.enabled') && $role === 'tecnico' && $i->remote_id && ! $i->reserved_by && in_array($i->status, ['borrador','observado']) && ! $i->pending_review)
+    <div class="detail-review-note">Solo lectura. Abre este Kardex con conexión para reservarlo en este dispositivo.</div>
+@endif
 @if($i->reserved_by)
     <div class="detail-review-note">
-        En edición por {{ $i->editor?->name }}
+        En edición por {{ $i->editor?->name }}@if($i->reserved_by === auth()->id() && (config('mobile.enabled') ? $i->reservation_device !== 'here' : $i->reservation_device)) · Otro dispositivo @endif
         @if($role === 'supervisor')
             <form method="POST" action="{{ route('interventions.unlock', $i) }}">@csrf
                 <button data-online-only class="button secondary compact">Liberar reserva</button>

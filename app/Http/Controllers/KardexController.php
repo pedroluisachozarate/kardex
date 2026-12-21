@@ -51,7 +51,7 @@ class KardexController extends Controller
         $this->access($i->asset->project, true);
 
         abort_unless(in_array($i->status, ['borrador', 'observado']), 409, 'Solo se puede editar un borrador.');
-        abort_if($i->reserved_by && $i->reserved_by !== auth()->id(), 409, 'En edición por '.$i->editor?->name);
+        abort_if($i->reserved_by && ($i->reserved_by !== auth()->id() || $i->reservation_device), 409, 'En edición por '.$i->editor?->name);
         abort_unless($i->mobile_sync_complete, 409);
 
     }
@@ -165,7 +165,7 @@ class KardexController extends Controller
             return $result;
         });
 
-        $maintenance = (clone $period)->select(['interventions.id', 'interventions.project_equipment_id', 'interventions.number', 'interventions.date', 'interventions.status', 'interventions.type', 'interventions.created_by', 'interventions.remote_id', 'interventions.pending_review', 'interventions.has_conflict'])
+        $maintenance = (clone $period)->select(['interventions.id', 'interventions.project_equipment_id', 'interventions.number', 'interventions.date', 'interventions.status', 'interventions.type', 'interventions.created_by', 'interventions.remote_id', 'interventions.pending_review', 'interventions.duplicate_pending', 'interventions.has_conflict'])
             ->with(['asset:id,project_id,equipment_id,number,remote_id', 'asset.equipment:id,name', 'asset.project:id,name,code']);
         $maintenancePagination = null;
         if ($section === 'maintenance') {
@@ -635,7 +635,11 @@ class KardexController extends Controller
     {
         $this->access($photo->activity->intervention->asset->project);
 
-        return response()->file(app(PhotoThumbnail::class)->path($photo), ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, max-age=3600']);
+        $path = app(PhotoThumbnail::class)->path($photo);
+        $mime = @getimagesize($path)['mime'] ?? null;
+        abort_unless(in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true), 404);
+
+        return response()->file($path, ['Content-Type' => $mime, 'Cache-Control' => 'private, max-age=3600']);
     }
 
     public function showPhoto(Photo $photo)
@@ -665,7 +669,7 @@ class KardexController extends Controller
             $role = auth()->user()->role;
 
             $target = $d['status'];
-            abort_if($i->reserved_by && $i->reserved_by !== auth()->id(), 409, 'En edición por '.$i->editor?->name);
+            abort_if($i->reserved_by && ($i->reserved_by !== auth()->id() || $i->reservation_device), 409, 'En edición por '.$i->editor?->name);
 
             $allowed = (in_array($i->status, ['borrador', 'observado']) && $target === 'revision' && $role === 'tecnico') || ($i->status === 'revision' && in_array($target, ['observado', 'finalizado']) && $role === 'supervisor') || ($i->status === 'finalizado' && $target === 'observado' && $role === 'supervisor');
 

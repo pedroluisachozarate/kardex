@@ -27,13 +27,21 @@ class RecordAccess
             try {
                 if ($draft && ! $record->pending_uuid) {
                     $result = DeviceProfile::server()->timeout(6)->post('records/'.$record->remote_id.'/reserve')->throw()->json();
+                    if (! is_array($result) || ! array_key_exists('reserved_by', $result) || ! is_int($result['version'] ?? null)) {
+                        logger()->warning('device_invalid_reservation', ['record' => $record->id]);
+
+                        return false;
+                    }
                     if ($result['editor'] ?? null) {
                         DeviceProfile::user($result['editor']);
                     }
-                    $record->update(['reserved_by' => $result['reserved_by']]);
+                    $record->update(['reserved_by' => $result['reserved_by'],
+                        'reservation_device' => ($result['reserved_here'] ?? false) && $result['version'] === $record->version ? 'here' : null]);
                     if ($result['version'] !== $record->version) {
                         app(Synchronize::class)->run();
-                        $record->refresh();
+                        if (! $record->fresh() || $record->refresh()->version !== $result['version']) {
+                            return false;
+                        }
                     }
                 }
                 DevicePhotos::cache($record);
@@ -55,6 +63,9 @@ class RecordAccess
 
     public static function technical(Intervention $i, array $values): void
     {
+        if (DeviceProfile::provisionalTechnical($i)) {
+            return;
+        }
         if (! $i->asset->remote_id || ! $i->remote_id || $i->pending_uuid || ! DeviceProfile::state()['online']) {
             throw ValidationException::withMessages(['technical' => 'Editar la ficha técnica requiere conexión y un Kardex sincronizado.']);
         }

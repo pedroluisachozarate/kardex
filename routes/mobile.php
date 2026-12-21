@@ -18,6 +18,7 @@ Route::prefix('api/mobile')->group(function () {
     Route::middleware([AuthenticateMobile::class, SubstituteBindings::class])->group(function () {
         Route::post('password', [AuthController::class, 'password'])->middleware('throttle:6,1')->name('replica.password');
         Route::post('replica', [ReplicaController::class, 'pull'])->name('replica.pull');
+        Route::post('reviews/{uuid}', [DeviceController::class, 'review'])->whereUuid('uuid');
         Route::post('changes', [DeviceChangesController::class, 'push']);
         Route::post('evidence', [DeviceChangesController::class, 'stage'])->middleware('throttle:120,1');
         Route::get('photos/{photo}', [ReplicaController::class, 'photo']);
