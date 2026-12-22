@@ -20,6 +20,9 @@ $useCssBundle = is_file(public_path('css/kardex.bundle.min.css')) && $cssManifes
 
 </main>
 @include('partials.photo-gallery')@livewireScripts
+@auth
+@include('partials.pdf-viewer')
+@endauth
 
 @if(config('mobile.enabled') && auth()->check())
 <div id="device-status" role="status" aria-live="polite" hidden></div>

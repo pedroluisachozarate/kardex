@@ -131,16 +131,6 @@
             window.kardexExperience?.notice('Sincroniza los cambios pendientes antes de salir.');
             return;
         }
-        const pdf = e.target.closest('a[href$="/imprimir"]');
-        if (pdf && body.dataset.device === 'android' && window.KardexPDF) {
-            e.preventDefault(); e.stopImmediatePropagation();
-            fetch(pdf.href, {cache:'no-store', headers:{Accept:'application/json'}})
-                .then(r => r.json()).then(data => {
-                    if (!data.pdf) throw new Error('PDF');
-                    window.KardexPDF.postMessage(data.pdf);
-                }).catch(() => window.kardexExperience?.notice('No se pudo generar el PDF.'));
-            return;
-        }
         if (e.target.closest('[data-blocked]')) {
             e.preventDefault(); e.stopImmediatePropagation();
             window.kardexExperience?.notice('Requiere conexión');

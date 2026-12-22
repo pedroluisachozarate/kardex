@@ -60,11 +60,7 @@ class KardexAttachments(private val activity: ComponentActivity) {
             if (!pending.remove(id)) return
             val file = downloads.getUriForDownloadedFile(id)
             if (file == null) { toast("No se pudo descargar el PDF. Revisa la conexión."); return }
-            try {
-                activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(file, "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            } catch (_: ActivityNotFoundException) {
-                toast("PDF guardado en Descargas.")
-            }
+            toast("PDF guardado en Descargas.")
         }
     }
     init {
@@ -117,23 +113,28 @@ class KardexAttachments(private val activity: ComponentActivity) {
     fun openLocalPdf(encoded: String) {
         if (encoded == "clear-cache") {
             for (name in listOf("kardex-pdf", "kardex-camera")) {
-                File(activity.cacheDir, name).listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+                File(activity.cacheDir, name).listFiles()?.forEach { it.deleteRecursively() }
             }
             return
         }
         Thread {
             try {
-                val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                val data = org.json.JSONObject(encoded)
+                val bytes = android.util.Base64.decode(data.getString("pdf"), android.util.Base64.DEFAULT)
                 require(bytes.size > 5 && String(bytes, 0, 5, Charsets.US_ASCII) == "%PDF-")
                 val directory = File(activity.cacheDir, "kardex-pdf").apply { mkdirs() }
-                val file = File.createTempFile("Kardex-", ".pdf", directory)
+                directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86400000L }
+                    ?.forEach { it.deleteRecursively() }
+                val name = data.getString("filename")
+                require(name.matches(Regex("[a-zA-Z0-9_.-]+[.]pdf")))
+                val file = File(File(directory, UUID.randomUUID().toString()).apply { mkdirs() }, name)
                 file.writeBytes(bytes)
-                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+                data.remove("pdf")
                 activity.runOnUiThread {
-                    try {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                    } catch (_: ActivityNotFoundException) { toast("Instala un lector de PDF para imprimir.") }
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        runCatching { KardexPdfViewer(activity, file, data).show() }
+                            .onFailure { toast("No se pudo abrir el PDF.") }
+                    }
                 }
             } catch (_: Exception) { activity.runOnUiThread { toast("No se pudo abrir el PDF local.") } }
         }.start()

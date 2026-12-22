@@ -85,6 +85,11 @@ async function start(side) {
         await page.locator('textarea').first().waitFor();
         assert.equal(await page.locator('textarea').first().inputValue(),'Sin perder la pantalla');
         await page.locator('textarea').first().fill('Descartar esta edición');
+        await page.locator('.footer-pdf').click();
+        await page.locator('#pdf-viewer canvas[data-ready]').first().waitFor({timeout:15000});
+        await page.keyboard.press('Escape');
+        await page.locator('#pdf-viewer').waitFor({state:'hidden'});
+        assert.equal(await page.locator('textarea').first().inputValue(),'Descartar esta edición');
         await page.locator('.close-drawer').click();
         await page.locator('[data-confirm-discard]').click();
         await page.locator('[data-recovery-form]').waitFor({state:'detached'});
@@ -120,6 +125,13 @@ async function start(side) {
         await page.locator('[data-recovery-form]').waitFor({state:'detached'});
         await page.locator('.equipment-register-item').getByText('Pendiente de envío').waitFor();
         await page.locator('.equipment-record-link').first().click();
+        await page.locator('.detail-sheet').getByText('Pendiente de envío').waitFor();
+        await page.locator('.detail-sheet a[href$="/imprimir"]').first().click();
+        const viewer = page.locator('#pdf-viewer');
+        await viewer.locator('canvas[data-ready]').first().waitFor({timeout:15000});
+        await viewer.locator('[data-action="plus"]').click();
+        assert.equal(await viewer.locator('[data-action="reset"]').innerText(),'125%');
+        await viewer.locator('[data-action="close"]').click();
         await page.locator('.detail-sheet').getByText('Pendiente de envío').waitFor();
         const pdf=await page.request.get(device+'/intervenciones/1/imprimir');
         assert.equal(pdf.status(),200);

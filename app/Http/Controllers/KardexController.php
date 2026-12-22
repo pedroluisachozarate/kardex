@@ -734,14 +734,28 @@ class KardexController extends Controller
                 // The PDF can still use previously downloaded photos.
             }
         }
-        $pdf = app(KardexPdf::class)->render($intervention);
+        $service = app(KardexPdf::class);
+        $data = $service->data($intervention);
+        $pdf = $service->render($intervention, $data);
+        $code = $intervention->asset->kardex_code;
+        $type = ucfirst($intervention->type);
+        $number = $intervention->number_label;
+        $entity = substr(\Illuminate\Support\Str::slug($data['client'], '_', null, []), 0, 48);
+        $filename = ($entity ? strtoupper($entity) : 'Kardex')."_{$code}_{$type}_{$number}.pdf";
+        $meta = [
+            'filename' => preg_replace('/[^a-zA-Z0-9_.-]/', '_', $filename),
+            'title' => "Kardex $code / $number",
+            'status' => $intervention->status_label,
+            'type' => $type,
+            'missing' => collect($data['photos'])->whereNull('source')->count(),
+        ];
         if (config('mobile.enabled') && ! config('mobile.desktop_runtime') && request()->expectsJson()) {
-            return response()->json(['pdf' => base64_encode($pdf->output())]);
+            return response()->json($meta + ['pdf' => base64_encode($pdf->output())])->header('Cache-Control', 'private, no-store');
         }
 
-        return $pdf
-
-            ->stream(sprintf('Kardex-%s-%s-%s.pdf', $intervention->asset->kardex_code, $intervention->type, $intervention->number_label));
+        return $pdf->stream($meta['filename'])
+            ->header('Cache-Control', 'private, no-store')
+            ->header('X-Kardex-Pdf', rawurlencode(json_encode($meta, JSON_THROW_ON_ERROR)));
 
     }
 }

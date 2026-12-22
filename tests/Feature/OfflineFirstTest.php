@@ -571,6 +571,6 @@ class OfflineFirstTest extends TestCase
         $record = Intervention::on('profile_'.$tech->id)->firstOrFail();
         $data = app(KardexPdf::class)->data($record);
         $this->assertStringStartsWith('data:image/jpeg;base64,', $data['photos'][0]['source']);
-        $this->getJson('/intervenciones/1/imprimir')->assertOk()->assertJsonStructure(['pdf']);
+        $this->getJson('/intervenciones/1/imprimir')->assertOk()->assertJsonStructure(['pdf', 'filename', 'title', 'status', 'type', 'missing']);
     }
 }

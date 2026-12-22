@@ -94,15 +94,16 @@ class KardexPdf
         }
     }
 
-    public function render(Intervention $i)
+    public function render(Intervention $i, ?array $data = null)
     {
 
-        $pdf = Pdf::loadView('print', $this->data($i))->setPaper('letter')->setOptions([
+        $pdf = Pdf::loadView('print', $data ?? $this->data($i))->setPaper('letter')->setOptions([
 
             'defaultFont' => 'DejaVu Sans', 'isRemoteEnabled' => false, 'isPhpEnabled' => false,
 
         ]);
 
+        $pdf->getDomPDF()->getOptions()->set('isFontSubsettingEnabled', true);
         $pdf->render();
 
         $canvas = $pdf->getDomPDF()->getCanvas();

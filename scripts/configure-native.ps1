@@ -69,6 +69,7 @@ if($content -notmatch 'KARDEX_SERVER_NAVIGATION'){
 Write-Output "Navegación Android integrada con $origin; los otros dominios conservan el filtro original."
 # KARDEX_ATTACHMENTS: native file inputs and PDFs use the existing FileProvider.
 Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'resources/native/android/KardexAttachments.kt') -Destination (Join-Path $BuildPath 'nativephp/android/app/src/main/java/com/nativephp/mobile/network/KardexAttachments.kt') -Force
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'resources/native/android/KardexPdfViewer.kt') -Destination (Join-Path $BuildPath 'nativephp/android/app/src/main/java/com/nativephp/mobile/network/KardexPdfViewer.kt') -Force
 $content=Get-Content $path -Raw -Encoding UTF8
 if($content -notmatch 'KARDEX_ATTACHMENTS'){
     $needle='    private val TAG = "PHPMonitor"'

@@ -1,0 +1,39 @@
+body:has(#pdf-viewer[open]) { overflow:hidden }
+#pdf-viewer {
+    position:fixed; inset:0; margin:auto; padding:0; border:0; border-radius:16px;
+    width:min(1060px,96vw); height:94dvh; max-width:100%; max-height:100%;
+    background:white; color:#192e42; overflow:hidden; font:14px/1.4 system-ui,sans-serif;
+}
+#pdf-viewer::backdrop { background:#102536aa }
+#pdf-viewer[open] { display:flex; flex-direction:column }
+#pdf-viewer.expanded { width:100%; height:100dvh; border-radius:0 }
+#pdf-viewer .pdf-head,#pdf-viewer .pdf-nav,#pdf-viewer .pdf-actions {
+    display:flex; align-items:center; justify-content:center; gap:8px; padding:8px 12px; flex:none;
+}
+#pdf-viewer .pdf-head { justify-content:space-between; text-align:center }
+#pdf-viewer strong { font-size:17px }
+#pdf-viewer small { display:block; color:#526577; font-size:13px }
+#pdf-viewer button {
+    display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 10px;
+    border:1px solid #cedadf; background:white; color:#164d45; border-radius:9px;
+    height:42px; min-height:0; min-width:0; font:600 13px system-ui; cursor:pointer;
+}
+#pdf-viewer button:enabled:hover { background:#e4f7ef }
+#pdf-viewer button:disabled { opacity:.42; cursor:default }
+#pdf-viewer button svg { width:18px; height:18px }
+#pdf-viewer .pdf-actions { border-top:1px solid #dce4ea; padding-bottom:max(10px,env(safe-area-inset-bottom)) }
+#pdf-viewer .pdf-actions button { flex:1; max-width:210px; height:46px }
+#pdf-viewer .pdf-actions button:first-child { background:#04785e; border-color:#04785e; color:white }
+#pdf-pages { flex:1; overflow:auto; overscroll-behavior:contain; background:#e6ecef; padding:14px; outline:none }
+#pdf-pages section { padding:0; margin:0 auto 14px; background:white; aspect-ratio:612/792; box-shadow:0 2px 8px #162d4424 }
+#pdf-pages canvas { display:block; width:100%; height:100% }
+#pdf-message { text-align:center; background:#e9f8f2; color:#14624d; padding:6px; font-size:13px }
+#pdf-message.warning { color:#884100; background:#fff1d9 }
+#pdf-count { min-width:52px; text-align:center }
+@media(max-width:650px) {
+    #pdf-viewer { width:100%; height:100dvh; border-radius:0 }
+    #pdf-viewer .pdf-actions,#pdf-viewer .pdf-nav { gap:5px; padding-inline:6px }
+    #pdf-viewer button { padding:0 7px }
+    #pdf-viewer .pdf-actions button { flex-direction:column; gap:3px; height:57px; font-size:12px }
+    #pdf-pages { padding:7px }
+}
