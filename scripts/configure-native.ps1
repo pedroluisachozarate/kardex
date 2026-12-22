@@ -24,6 +24,9 @@ if (!$xml.Contains('androidx.profileinstaller.ProfileInstallReceiver')) {
     $xml=$xml.Replace('</application>','<receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove"/></application>')
 }
 $xml=$xml -replace '\s*<uses-permission android:name="android.permission.(VIBRATE|FLASHLIGHT|ACCESS_NETWORK_STATE)"\s*/>',''
+if (!$xml.Contains('android.permission.POST_NOTIFICATIONS')) {
+    $xml=$xml.Replace('<application','<uses-permission android:name="android.permission.POST_NOTIFICATIONS" /><application')
+}
 [IO.File]::WriteAllText($manifest,$xml,$utf8)
 $res=Join-Path $main 'res/xml'
 $network='<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="system"/></trust-anchors></base-config>'

@@ -15,7 +15,7 @@ import java.io.*
 import java.util.concurrent.Executors
 import kotlin.math.*
 
-class KardexPdfViewer(private val host: Activity, private val file: File, private val meta: JSONObject) :
+class KardexPdfViewer(private val host: androidx.activity.ComponentActivity, private val file: File, private val meta: JSONObject) :
     Dialog(host, android.R.style.Theme_Material_Light_NoActionBar) {
     private val green = Color.rgb(4,120,95)
     private val ink = Color.rgb(24,43,63)
@@ -71,16 +71,20 @@ class KardexPdfViewer(private val host: Activity, private val file: File, privat
             action("›","Página siguiente") { paper.move(1) }
             action("−","Reducir") { paper.zoom(0.75f) }
             action("+","Ampliar") { paper.zoom(1.33f) }
-            action("⛶","Alternar pantalla completa") {
-                headerBar.visibility = if(headerBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                footerBar.visibility = headerBar.visibility
-            }
         })
         footerBar.action("Compartir",primary=true) { export { share() } }
         footerBar.action("Descargar") { export { save() } }
         footerBar.action("Imprimir") { export { printFile() } }
         layout.addView(footerBar)
+        window?.setDecorFitsSystemWindows(false)
+        layout.setBackgroundColor(Color.WHITE)
+        layout.setOnApplyWindowInsetsListener { view, insets ->
+            val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            view.setPadding(safe.left,safe.top,safe.right,safe.bottom)
+            insets
+        }
         setContentView(layout)
+        layout.requestApplyInsets()
         setOnDismissListener {
             queue.execute { renderer.close() }
             queue.shutdown()
@@ -102,27 +106,62 @@ class KardexPdfViewer(private val host: Activity, private val file: File, privat
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         },"Compartir PDF"))
     }
+    private fun downloaded(uri:android.net.Uri, name:String) {
+        val manager = host.getSystemService(NotificationManager::class.java)
+        val channel = "kardex_downloads"
+        val fallback = "Guardado en Descargas/Kardex/$name"
+        fun notifyUser() {
+            runCatching {
+                manager.createNotificationChannel(NotificationChannel(channel,"Descargas de Kardex",NotificationManager.IMPORTANCE_DEFAULT))
+                check(manager.areNotificationsEnabled() && manager.getNotificationChannel(channel).importance > 0)
+                val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/pdf")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val tap = PendingIntent.getActivity(host,0,open,PendingIntent.FLAG_IMMUTABLE)
+                manager.notify(uri.toString(),1,Notification.Builder(host,channel)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("PDF guardado en Descargas/Kardex")
+                    .setContentText(name).setContentIntent(tap).setAutoCancel(true).build())
+            }.onFailure { notice(fallback) }
+        }
+        if (Build.VERSION.SDK_INT < 33 || host.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == 0) {
+            notifyUser()
+        } else if (!host.isDestroyed && !host.isFinishing) {
+            lateinit var launcher: androidx.activity.result.ActivityResultLauncher<String>
+            launcher = host.activityResultRegistry.register("pdf-$uri",androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+                launcher.unregister()
+                if(granted) notifyUser() else notice(fallback)
+            }
+            launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     private fun save() {
+        footerBar.getChildAt(1).isEnabled = false
         Thread {
             val resolver = host.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME,file.name)
                 put(MediaStore.MediaColumns.MIME_TYPE,"application/pdf")
+                put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/Kardex/")
                 put(MediaStore.MediaColumns.IS_PENDING,1)
             }
             runCatching {
-                val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+                val uri = checkNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),values))
                 try {
                     checkNotNull(resolver.openOutputStream(uri)).use { out -> file.inputStream().use { it.copyTo(out) } }
                     values.clear()
                     values.put(MediaStore.MediaColumns.IS_PENDING,0)
                     check(resolver.update(uri,values,null,null)>0)
-                    notice("PDF guardado en Descargas.")
+                    val name = checkNotNull(resolver.query(uri,arrayOf(MediaStore.MediaColumns.DISPLAY_NAME,MediaStore.MediaColumns.SIZE),null,null,null)).use {
+                        check(it.moveToFirst() && it.getLong(1) == file.length() && it.getLong(1)>0)
+                        it.getString(0)
+                    }
+                    host.runOnUiThread { downloaded(uri,name) }
                 } catch(e:Exception) {
                     resolver.delete(uri,null,null)
                     throw e
                 }
             }.onFailure { notice("No se pudo guardar el PDF.") }
+            host.runOnUiThread { footerBar.getChildAt(1).isEnabled = true }
         }.start()
     }
     private fun printFile() {

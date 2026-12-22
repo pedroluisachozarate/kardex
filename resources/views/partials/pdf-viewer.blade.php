@@ -4,7 +4,6 @@
     <div class="pdf-head">
         <button type="button" data-action="close" aria-label="Volver" autofocus><x-icon name="back"/></button>
         <div><strong id="pdf-title">Kardex</strong><small id="pdf-info"></small></div>
-        <button type="button" data-action="expand" aria-label="Pantalla completa"><x-icon name="expand"/></button>
     </div>
     <div id="pdf-message" role="status"></div>
     <div id="pdf-pages" tabindex="0" aria-label="Páginas del PDF"></div>

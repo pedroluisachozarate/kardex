@@ -20,8 +20,6 @@
         if (s.url) URL.revokeObjectURL(s.url);
         pages.replaceChildren();
         dialog.close();
-        dialog.classList.remove('expanded');
-        if (document.fullscreenElement === dialog) document.exitFullscreen();
         s.link.focus({preventScroll:true});
     }
     dialog.oncancel = event => { event.preventDefault(); close(); };
@@ -158,12 +156,6 @@
         const s = active;
         if (!s || !action) return;
         if (action==='close') return close();
-        if (action==='expand') {
-            dialog.classList.toggle('expanded');
-            if (document.fullscreenElement) await document.exitFullscreen();
-            else await dialog.requestFullscreen?.().catch(()=>{});
-            return;
-        }
         if (action==='prev'||action==='next') {
             pages.scrollTop = (s.current+(action==='prev'?-1:1))*(pages.firstChild.offsetHeight+14);
             return;

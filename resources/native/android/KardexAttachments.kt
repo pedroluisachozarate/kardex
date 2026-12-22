@@ -146,7 +146,7 @@ class KardexAttachments(private val activity: ComponentActivity) {
             val request = DownloadManager.Request(Uri.parse(url))
                 .setTitle(filename).setMimeType(mime ?: "application/pdf")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Kardex/$filename")
             CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
             userAgent?.let { request.addRequestHeader("User-Agent", it) }
             pending.add(downloads.enqueue(request))
