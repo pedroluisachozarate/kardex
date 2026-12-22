@@ -103,7 +103,7 @@ async function start(side) {
         await page.locator('[data-recovery-form]').waitFor({state:'detached'});
         await page.locator('#workspace-notice').filter({hasText:'Cambios guardados.'}).waitFor();
         await page.evaluate(()=>window.kardexSync());
-        await page.locator('.equipment-record-link').first().click();
+        await page.goto(device+'/intervenciones/1');
         assert.equal(await page.locator('textarea').first().inputValue(),'Sin perder la pantalla');
         await new Promise(resolve=>{central.once('exit',resolve);central.kill();});
         await page.evaluate(()=>window.kardexSync());
@@ -113,14 +113,23 @@ async function start(side) {
         const fileInput=page.locator('input[aria-label="Elegir fotos de archivos"]').first();
         assert.equal(await fileInput.evaluate(el=>getComputedStyle(el).opacity),'0');
         const evidence=run('device',['-r','ob_start();imagejpeg(imagecreatetruecolor(24,24));echo base64_encode(ob_get_clean());']);
+        const busy = page.locator('.photo-add-button[aria-busy="true"]');
+        const spinning = busy.waitFor({timeout:8000});
         await page.locator('input[aria-label="Elegir fotos de archivos"]').first()
             .setInputFiles({name:'evidencia.jpg',mimeType:'image/jpeg',buffer:Buffer.from(evidence,'base64')});
+        await spinning;
         await page.locator('.pending-photo img').first().waitFor();
+        await busy.waitFor({state:'hidden'});
         await page.locator('.footer-cancel').click();
         await page.locator('[data-keep-editing]').click();
         assert.ok(await page.locator('.pending-photo img').first().isVisible());
         await page.locator('.activity-details-toggle').first().click();
         await page.locator('textarea').nth(1).fill('Funcionando');
+        page.on('dialog',async d=>{ errors.push(d.type()); await d.accept(); });
+        await page.locator('button[type=submit].button').filter({hasText:'Guardar'}).click();
+        await page.waitForURL(device+'/proyectos/1');
+        await page.locator('.equipment-record-link').first().click();
+        assert.equal(await page.locator('textarea').nth(1).inputValue(),'Funcionando');
         await page.locator('button[title="Enviar a revisión"]').click();
         await page.locator('[data-recovery-form]').waitFor({state:'detached'});
         await page.locator('.equipment-register-item').getByText('Pendiente de envío').waitFor();

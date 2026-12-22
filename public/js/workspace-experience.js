@@ -257,11 +257,16 @@
         restoreEditorView(editorView);
         editorView = null;
         // A successful server/local save is the only event that removes the recovery copy.
-        if (savedVersion !== null && version !== savedVersion) { capture(); return; }
+        if (savedVersion !== null && version !== savedVersion) { capture(); notice('Hay cambios posteriores al guardado. Revisa el formulario.'); return; }
         if (savingKey) remove(savingKey);
         if (active) { remove(active.key); active.dirty = false; const hint = active.form.querySelector('[data-recovery-status]'); if (hint) hint.textContent = '';  dirtyForms.delete(active.form); }
         document.querySelectorAll('form').forEach(f=>dirtyForms.delete(f));
         savedVersion = null; savingKey = null;
+        if (event.detail?.returnUrl) {
+            const target = new URL(event.detail.returnUrl, location.href);
+            if (target.origin === location.origin) location.assign(target.href);
+            return;
+        }
         if (event.detail?.message) notice(event.detail.message,{duration:1500});
         scheduleScan();
     });

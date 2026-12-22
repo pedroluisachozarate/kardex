@@ -71,8 +71,7 @@ async function prepareActivityPhoto(file) {
 }
 
 // JSON photo transport uses the same request format as Livewire in Android.
-const activityPhotoRequests = new WeakMap();
-window.kardexCancelPhotoUpload = input => activityPhotoRequests.get(input)?.abort();
+const activityPhotoRequests = new WeakSet();
 window.kardexUploadActivityPhotos = async function(input, wire, endpoint, bucket, index) {
     const files = Array.from(input.files || []);
     if (!files.length || activityPhotoRequests.has(input)) return;
@@ -81,33 +80,28 @@ window.kardexUploadActivityPhotos = async function(input, wire, endpoint, bucket
     if (files.length > 10) {
         emit('livewire-upload-error', {message:'Selecciona hasta 10 fotos.'});input.value='';return;
     }
-    let cancelled=false, completed=0, activeRequest=null, reader=null;
-    activityPhotoRequests.set(input,{abort(){cancelled=true;reader?.abort();activeRequest?.abort();}});
+    let completed=0;
+    activityPhotoRequests.add(input);
     const split=bucket.indexOf('_');
     try {
         for (let number=0; number<files.length; number++) {
-            if(cancelled)throw new Error('Carga cancelada.');
             const file = await prepareActivityPhoto(files[number]);
-            if (cancelled) throw new Error('Carga cancelada.');
             const encoded=await new Promise((resolve,reject)=>{
-                reader=new FileReader();
+                const reader=new FileReader();
                 reader.onload=()=>resolve(String(reader.result).split(',',2)[1]);
                 reader.onerror=()=>reject(new Error('No se pudo leer la foto. Vuelve a seleccionarla.'));
                 reader.onabort=()=>reject(new Error('Carga cancelada.'));
                 reader.readAsDataURL(file);
             });
-            reader=null;
-            if(cancelled)throw new Error('Carga cancelada.');
             const data={template_id:bucket.slice(0,split),type:bucket.slice(split+1),activity_index:index,
                 encoded_photo:{name:file.name,data:encoded}};
             if(wire.interventionId)data.intervention_id=wire.interventionId;
             const result=await new Promise((resolve,reject)=>{
-                const xhr=activeRequest=new XMLHttpRequest();
+                const xhr=new XMLHttpRequest();
                 xhr.open('POST',endpoint);xhr.responseType='json';xhr.timeout=60000;
                 xhr.setRequestHeader('Accept','application/json');
                 xhr.setRequestHeader('Content-Type','application/json');
                 xhr.setRequestHeader('X-CSRF-TOKEN',document.querySelector('meta[name="csrf-token"]').content);
-                xhr.upload.onprogress=event=>{if(event.lengthComputable)emit('livewire-upload-progress',{progress:Math.round(100*(number+event.loaded/event.total)/files.length)});};
                 xhr.onload=()=>{
                     const response=xhr.response;
                     if(xhr.status>=200&&xhr.status<300&&response?.token)return resolve(response);
@@ -122,10 +116,9 @@ window.kardexUploadActivityPhotos = async function(input, wire, endpoint, bucket
                 };
                 xhr.onerror=()=>reject(new Error('Se perdió la conexión al subir la foto. Intenta nuevamente.'));
                 xhr.ontimeout=()=>reject(new Error('La carga tardó demasiado. Intenta nuevamente.'));
-                xhr.onabort=()=>{cancelled=true;reject(new Error('Carga cancelada.'));};
+                xhr.onabort=()=>{reject(new Error('Carga cancelada.'));};
                 xhr.send(JSON.stringify(data));
             });
-            activeRequest=null;
             let confirmationTimer;
             const confirmation=await Promise.race([
                 wire.acceptUploadedPhotos(result.token),
@@ -138,8 +131,7 @@ window.kardexUploadActivityPhotos = async function(input, wire, endpoint, bucket
     } catch(error) {
         let message=error.message||'No se pudieron cargar las fotos.';
         if(completed>0)message=`Se cargaron ${completed} de ${files.length} fotos. Pulsa Guardar para conservarlas y selecciona solo las restantes. ${message}`;
-        emit(cancelled?'livewire-upload-cancel':'livewire-upload-error',{message});
-        if(cancelled&&completed>0)window.dispatchEvent(new CustomEvent('kardex-notice',{detail:{message}}));
+        emit('livewire-upload-error',{message});
     } finally {
         activityPhotoRequests.delete(input);input.value='';
     }

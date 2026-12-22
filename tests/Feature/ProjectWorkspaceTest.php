@@ -470,7 +470,7 @@ class ProjectWorkspaceTest extends TestCase
             'files' => [UploadedFile::fake()->createWithContent('nueva.png', $png)],
         ])->assertOk();
         $c->call('acceptUploadedPhotos', $upload->json('token'))->assertReturned(['ok' => true])
-            ->call('saveEditedIntervention')->assertHasNoErrors()->assertSet('modal', '')->assertRedirect(route('projects.show', $p));
+            ->call('saveEditedIntervention')->assertHasNoErrors()->assertSet('modal', '')->assertDispatched('kardex-saved', returnUrl: route('projects.show', $p));
         $this->assertSame(1, Equipment::count());
         $this->assertSame(1, Intervention::count());
         $this->assertSame(2, $i->activities()->count());
@@ -529,7 +529,7 @@ class ProjectWorkspaceTest extends TestCase
         $this->assertSame('borrador', $i->fresh()->status);
         $c->set('activityData.'.$t->id.'_preventivo.0.result', 'realizado')
             ->set('form.conclusions', 'Operativo')
-            ->call('saveEditedIntervention', true)->assertHasNoErrors()->assertSet('modal', '')->assertRedirect(route('projects.show', $p));
+            ->call('saveEditedIntervention', true)->assertHasNoErrors()->assertSet('modal', '')->assertDispatched('kardex-saved', returnUrl: route('projects.show', $p));
         $this->assertSame('revision', $i->fresh()->status);
         $this->assertSame('realizado', $i->activities()->firstOrFail()->result);
     }

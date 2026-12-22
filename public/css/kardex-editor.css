@@ -507,3 +507,22 @@ media(max-width:760px){.activity-thumbnails{grid-template-columns:repeat(3,minma
 [data-discard-kardex] p{margin:10px 0 18px;color:#516273;font-size:14px;line-height:1.5}
 [data-discard-kardex] > div{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 [data-discard-kardex] .button{white-space:normal;padding:8px;min-height:44px}
+.compact-activity :is(.photo-add-button,.activity-details-toggle)[aria-busy="true"] {
+    pointer-events:none;
+    opacity:1!important;
+}
+.compact-activity :is(.photo-add-button,.activity-details-toggle)[aria-busy="true"] svg {
+    display:none!important;
+}
+.compact-activity :is(.photo-add-button,.activity-details-toggle)[aria-busy="true"]::before {
+    content:"";
+    flex:0 0 17px;
+    width:17px;
+    height:17px;
+    box-sizing:border-box;
+    border:2px solid #b3e2d6;
+    border-top-color:#04785e;
+    border-radius:50%;
+    animation:kardex-photo-spin .75s linear infinite;
+}
+@keyframes kardex-photo-spin {to {transform:rotate(360deg)}}

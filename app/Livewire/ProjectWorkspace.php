@@ -900,8 +900,9 @@ class ProjectWorkspace extends Component
         $this->resetValidation();
         if ($this->standaloneRecord) {
             session()->flash('success', $message);
-            $this->dispatch('kardex-saved');
-            $this->redirect($this->returnTo ?: route('projects.show', $this->projectId));
+            // Let the editor clear its recovery state before the WebView navigates.
+            $this->skipRender();
+            $this->dispatch('kardex-saved', returnUrl: $this->returnTo ?: route('projects.show', $this->projectId));
         } else {
             $this->dispatch('kardex-saved', message: $message);
         }
